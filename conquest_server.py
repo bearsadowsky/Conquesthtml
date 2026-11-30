@@ -105,6 +105,8 @@ class Player:
         self.stale = {}           # cause -> time until which kills by that cause no longer level you up (the old character's leftover shockwave etc.)
         self.kills = 0
         self.deaths = 0
+        self.mk = 0               # kills / deaths in the current gun game match (for the winner screen; kills / deaths above are running totals)
+        self.md = 0
         self.web_task = None      # running web-electricity timer
         self.tcd = {}             # Thanos: stone ability -> time it may be used again
         self.mind_until = 0.0     # Mind Stone victim until...
@@ -563,6 +565,7 @@ class Game:
                 victim.hp = SUICIDE_HP            # no suiciding to get a full health bar back
             if room == 'gun':
                 victim.deaths += 1
+                victim.md += 1
             else:
                 victim.fdeaths += 1
             verb = DEATH_TEXT.get(cause, DEFAULT_DEATH) if isinstance(cause, str) else DEFAULT_DEATH
@@ -572,6 +575,7 @@ class Game:
             else:
                 if room == 'gun':
                     attacker.kills += 1
+                    attacker.mk += 1
                 else:
                     attacker.fkills += 1
                 killer = attacker.id
@@ -650,6 +654,7 @@ class Game:
             return
         player.ready = True
         player.vote_extreme = extreme
+        player.mk = player.md = 0
         player.refill()
         player.level = 0
         if self.phase == 'playing':               # joining a running game: start at the lowest level in play
@@ -703,6 +708,7 @@ class Game:
         for p in self.active():
             p.level = 0
             p.kind = CHARACTERS[0]
+            p.mk = p.md = 0
             p.refill()
         print('Game started')
         await self.send_gg()
@@ -750,8 +756,11 @@ class Game:
     async def win(self, player):
         self.phase = 'ended'
         print(f'{player.name} won')
+        rows = sorted(self.active(), key=lambda p: (p is not player, -p.level, -p.mk, p.md))      # the winner first, then by how far up the ladder they got
         await self.send_to(self.active(), {'t': 'win', 'id': player.id, 'name': player.name,
-                                           'text': f'{player.name.upper()} WON!'})
+                                           'text': f'{player.name.upper()} WON!',
+                                           'rows': [[p.id, p.name, p.level, p.mk, p.md] for p in rows],
+                                           'ex': 1 if self.extreme else 0, 'delay': WIN_KICK_DELAY})
         asyncio.ensure_future(self.finish_after_win())
 
     async def finish_after_win(self):
