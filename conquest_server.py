@@ -502,6 +502,8 @@ class Game:
                 if self.players.get(victim.id) is not victim:
                     return
                 await self.hit_player(attacker, victim.id, WEB_DAMAGE_TOTAL / WEB_TICKS, 'web')
+                if self.players.get(attacker.id) is attacker:                  # tell the web's owner about each shock (their hit marker + damage number)
+                    await self.send_to([attacker], {'t': 'dealt', 'id': victim.id, 'a': round(WEB_DAMAGE_TOTAL / WEB_TICKS, 1)})
             await self.broadcast_room(room, {'t': 'unwebbed', 'id': victim.id})
         finally:
             victim.web_task = None
