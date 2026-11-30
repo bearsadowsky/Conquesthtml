@@ -105,6 +105,16 @@
   #winner button { pointer-events: auto; margin-top: calc(1.6 * var(--u)); padding: calc(.9 * var(--u)) calc(3 * var(--u)); font: inherit; font-size: calc(2.8 * var(--u)); font-weight: 800; letter-spacing: .1em; color: #ffd640; background: rgba(255, 214, 64, .1); border: calc(.35 * var(--u)) solid #ffd640; border-radius: calc(1 * var(--u)); cursor: pointer; }
   #winner button:hover { background: rgba(255, 214, 64, .25); }
   #winner button.on { color: #0a1228; background: #ffd640; }
+  #hitmark { position: absolute; left: 50%; top: 50%; width: 0; height: 0; pointer-events: none; opacity: 0; transform: rotate(45deg); --hmc: #ffd640; }
+  #hitmark b { position: absolute; background: var(--hmc); box-shadow: 0 0 calc(.7 * var(--u)) var(--hmc); border-radius: calc(.1 * var(--u)); }
+  #hitmark b:nth-child(1) { left: calc(-3.4 * var(--u)); top: calc(-.17 * var(--u)); width: calc(1.7 * var(--u)); height: calc(.34 * var(--u)); }
+  #hitmark b:nth-child(2) { left: calc(1.7 * var(--u)); top: calc(-.17 * var(--u)); width: calc(1.7 * var(--u)); height: calc(.34 * var(--u)); }
+  #hitmark b:nth-child(3) { top: calc(-3.4 * var(--u)); left: calc(-.17 * var(--u)); height: calc(1.7 * var(--u)); width: calc(.34 * var(--u)); }
+  #hitmark b:nth-child(4) { top: calc(1.7 * var(--u)); left: calc(-.17 * var(--u)); height: calc(1.7 * var(--u)); width: calc(.34 * var(--u)); }
+  #cross.hit i { background: var(--hmc, #ffd640) !important; }
+  #dmgnums { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+  #dmgnums .dn { position: absolute; left: 0; top: 0; font-weight: 900; color: #fff7d1; white-space: nowrap; text-shadow: 0 0 calc(.5 * var(--u)) #000, 0 calc(.15 * var(--u)) calc(.3 * var(--u)) #000, calc(.15 * var(--u)) 0 0 #000, calc(-.15 * var(--u)) 0 0 #000; will-change: transform, opacity; }
+  #dmgnums .dn.kill { color: #ff5a3c; }
   #ladder { position: absolute; left: max(1vw, calc(50% - 86 * var(--u))); top: calc(17 * var(--u)); display: flex; flex-direction: column; gap: calc(.35 * var(--u)); pointer-events: none; text-shadow: 0 1px 2px #000; }
   #ladder .lrow { display: flex; align-items: center; gap: calc(.8 * var(--u)); min-height: calc(2.9 * var(--u)); padding: 0 calc(.8 * var(--u)); background: rgba(0, 0, 0, .35); border-left: calc(.35 * var(--u)) solid #3b4766; font-size: calc(1.9 * var(--u)); opacity: .55; }
   #ladder .lrow.on { opacity: 1; background: rgba(0, 0, 0, .55); border-left-color: #96a5be; }
@@ -1486,7 +1496,7 @@ function animatePotato(o, moving, dt) {            // a waddling spud: quick sho
       o.left_fore.rx = lerp(o.left_fore.rx, -8, k); o.right_fore.rx = lerp(o.right_fore.rx, -8, k);
     }
   }
-  if (!punching) { o.right_arm.ry = lerp(o.right_arm.ry, 0, k); mr.ry = lerp(wrap(mr.ry), 0, k); }
+  if (!punching) { o.right_arm.ry = lerp(o.right_arm.ry, 0, k); mr.ry = lerp(wrap(mr.ry), 0, k); if (!o.roll) mr.rx = lerp(mr.rx, 0, k); }
 }
 function animateHomer(o, moving, dt) {            // goofy lumbering walk; when he sprints his arms flail around like a windmill
   const mr = o.model_root, k = Math.min(1, 15 * dt), punching = o.punch_t !== null;
@@ -1525,7 +1535,7 @@ function animateHomer(o, moving, dt) {            // goofy lumbering walk; when 
 }
 function animateWarden(o, moving, dt) {          // like the default walk, but the right arm keeps the lightsaber raised
   const k = Math.min(1, 12 * dt), mr = o.model_root;
-  if (o.punch_t === null) { mr.ry = lerp(wrap(mr.ry), 0, Math.min(1, 15 * dt)); mr.position.z = lerp(mr.position.z, 0, Math.min(1, 15 * dt)); }   // settle after a swing
+  if (o.punch_t === null) { mr.ry = lerp(wrap(mr.ry), 0, Math.min(1, 15 * dt)); mr.position.z = lerp(mr.position.z, 0, Math.min(1, 15 * dt)); mr.rx = lerp(mr.rx, 0, Math.min(1, 15 * dt)); }   // settle after a swing (or a kick that was cut off by switching weapons: it leaves the body leaning)
   if (moving && o.grounded) {
     o.walk_t += dt * (sprinting() ? 18 : 12);
     const sw = Math.sin(o.walk_t);
@@ -1803,7 +1813,7 @@ class SprayBubble {
       if (hitDist(v, p) < this.m.scale.x / 2 + 0.75) {
         const origin = new V3(p.x - this.vel.x, p.y, p.z - this.vel.z);
         if (NET) sendPunch(deliverHits([[v, SPRAY_DAMAGE]], origin, undefined, 'bubble'));
-        else if (v instanceof Target) v.takeDamage(SPRAY_DAMAGE, origin, SPRAY_PUSH);
+        else if (v instanceof Target) { v.takeDamage(SPRAY_DAMAGE, origin, SPRAY_PUSH); hitMarker(v, SPRAY_DAMAGE); }
         new ExplosionFx(p.clone(), 0.6, rgb(255, 170, 215), false);
         return false;
       }
@@ -1841,7 +1851,7 @@ class StrawShot {         // a red Kool-Aid pellet: flies straight until it has 
         if (v === this.owner || !v.alive) continue;
         if (hitDist(v, p) < 0.95) {
           if (NET) sendPunch(deliverHits([[v, STRAW_DAMAGE]], before, STRAW_PUSH, 'straw'));
-          else if (v instanceof Target) v.takeDamage(STRAW_DAMAGE, before, STRAW_PUSH);
+          else if (v instanceof Target) { v.takeDamage(STRAW_DAMAGE, before, STRAW_PUSH); hitMarker(v, STRAW_DAMAGE); }
           new ExplosionFx(p.clone(), 0.5, rgb(230, 40, 55), false);
           return false;
         }
@@ -2002,6 +2012,7 @@ function hitEntry(v, amount, from, push, cause) {            // online: what the
 }
 function deliverHits(hits, from, push, cause) {
   hits = hits.filter(([v]) => !(v.duck_t > 0));                // a rubber duck can't be hurt by anything              // hits: [[victim, amount], ...]  -> online: a payload to send
+  for (const [v, a] of hits) if (v !== me) hitMarker(v, a);    // hit marker + damage number for everything I hit
   if (NET) return hits.map(([v, a]) => hitEntry(v, a, from, push, cause));
   for (const [v, a] of hits) hitVictim(v, a, from, push);
   return [];
@@ -2176,6 +2187,7 @@ class WebTrap {          // pins someone to the ground; blue sparks crackle alon
         this.tick_t -= step;
         if (NET) sendPunch([['t', v.index, r2(WEB_DAMAGE_TOTAL / WEB_TICKS), 0, 0]]);
         else v.takeDamage(WEB_DAMAGE_TOTAL / WEB_TICKS, null);
+        hitMarker(v, WEB_DAMAGE_TOTAL / WEB_TICKS);              // (this web is mine: show every shock)
       }
     }
     return true;
@@ -2685,7 +2697,7 @@ function homerEndPower(o, died) {
   if (mine) homerReleaseChoke(o);
   o.pwr = null; o.big = 1; o.body.scale.setScalar(1); o.body.position.y = feetLift('homer');
   applyHomerTint(o, 0); o.eyes_d.visible = false; o.aura.visible = false; o.model_root.eyes.forEach(m => m.visible = true);
-  o.model_root.position.x = 0; o.model_root.rz = 0;
+  o.model_root.position.x = 0; o.model_root.position.z = 0; o.model_root.rz = 0;
   if (!mine) return;
   o.weapons = WEAPONS.homer; if (!o.weapons.includes(o.weapon)) setWeapon(o, 'fist', true);   // the choke goes away with the giant form
   if (died) { o.max_hp = 100; o.hp = 100; o.bar.set(1); }    // a fresh life: normal health
@@ -2742,6 +2754,7 @@ function chokeFree(v) {                                       // let go of whoev
 function homerReleaseChoke(o) {
   const c = o.chk; if (c && c.v) chokeFree(c.v);
   o.chk = null; setChokeFlash(false);
+  if (o.body) { o.body.rx = 0; o.left_leg.rx = o.right_leg.rx = 0; o.left_arm.rz = o.right_arm.rz = 0; o.model_root.rz = 0; o.model_root.position.z = 0; }   // cut off mid-choke (he died, the giant form ended...): stand back up instead of staying bent over
 }
 function chokeHands(o) {                                      // where his two hands actually are right now (so the grab is exactly where they close)
   o.root.updateMatrixWorld(true);
@@ -3891,6 +3904,7 @@ function cancelAbilities(o) {                                // turned into a du
   o.wl = null; dropAnchorWebs(o);
   if (o.kind === 'spiderman') { o.spin.ry = 0; o.body.rx = 0; }
   o.burst = null; o.slam = null; o.punch_t = null; o.point_t = null; o.whistle_t = null;
+  if (o.model_root) { const mr = o.model_root; mr.rx = 0; mr.rz = 0; mr.ry = 0; mr.position.x = 0; mr.position.z = 0; o.body.rx = 0; o.left_arm.rz = o.right_arm.rz = 0; }   // whatever move was cut off, nobody respawns tilted or twisted
   if (o.kind === 'potato') potatoRollReset(o);               // a barrel roll in progress is over (its cooldown starts)
   if (o.kind === 'homer') {
     for (const h of ['R', 'L']) { if (o.dn[h].proj) o.dn[h].proj.cancelled = true; o.dn[h] = { ready: true, proj: null }; }
@@ -4868,6 +4882,7 @@ function updatePlayer(o, dt) {
   else if (o.kind === 'thanos') animateThanos(o, moving, dt);
   else if (o.kind === 'warden' && o.weapon === 'saber') animateWarden(o, moving, dt);
   else animateSponge(o, moving, dt);
+  if (o.kind !== 'spiderman' && !o.chk && Math.abs(o.body.rx) > 0.01) o.body.rx = lerp(o.body.rx, 0, Math.min(1, 12 * dt));   // safety net: nothing is tilting the body, so it must not stay tilted
   if (o.kind === 'potato') potatoRollVis(o);
   if (o.kind === 'ironman') { const sw = moving && o.grounded ? Math.sin(o.walk_t) * 14 : 0; o.left_arm.rx = IRON_REST_L[0] - sw; o.left_fore.rx = IRON_REST_L[1]; o.right_arm.rx = IRON_REST_R[0] + sw; o.right_fore.rx = IRON_REST_R[1]; o.right_fore.rz = 0; }   // arms down at his sides with a slight bend, swinging a little when he walks
   if (o.kind === 'ironman' && o.uni) uniPose(o, mr_of(o));
@@ -5082,6 +5097,41 @@ function selectCharacter(kind) {
   tagEl.textContent = info.tag;
   fitHero();
 }
+/* ---- keep every fighter's head clear of the dark banner at the top: a tall one is scaled down just enough to fit, whatever shape the window is ---- */
+const stageFit = {};                                     // per fighter: { base: its tuned stage scale, foot: world y of its feet, h: height above the feet at scale 1, key: window size last fitted for, s: the scale to use }
+const _fitV = new V3(), _fitB = new THREE.Box3();
+function showcaseTop(sc) {                               // the highest visible point of this fighter (world y)
+  sc.root.updateMatrixWorld(true);
+  let top = -1e9;
+  sc.root.traverse(o => {
+    if (!o.isMesh) return;
+    for (let p = o; p; p = p.parent) if (!p.visible) return;   // (hidden parts, like the skeleton overlay, don't count)
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    top = Math.max(top, _fitB.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld).max.y);
+  });
+  return top;
+}
+function fitShowcase(kind) {
+  const sc = showcases[kind]; if (!sc || !sc.root.visible) return;
+  let f = stageFit[kind];
+  if (!f) {
+    const s0 = sc.root.scale.x, foot = sc.root.getWorldPosition(_fitV).y;
+    f = stageFit[kind] = { base: s0, foot, h: (showcaseTop(sc) - foot) / s0, key: '', s: s0 };
+  }
+  const key = innerWidth + 'x' + innerHeight;
+  if (f.key !== key) {
+    f.key = key;
+    const uPx = Math.min(innerHeight / 100, innerWidth * 0.005882), target = 22.5 * uPx;   // the banner is 20 units tall; leave a little air above the head
+    const pxAt = y => { _fitV.set(0, y, 0).project(camera); return (1 - _fitV.y) / 2 * innerHeight; };   // where on the screen (px from the top) a point at height y lands
+    if (pxAt(f.foot + f.h * f.base) >= target) f.s = f.base;                               // already clear: keep its tuned size
+    else {
+      let lo = f.foot, hi = f.foot + f.h * f.base;                                         // the highest the head may go (it drops down the screen as y falls)
+      for (let i = 0; i < 24; i++) { const mid = (lo + hi) / 2; if (pxAt(mid) >= target) lo = mid; else hi = mid; }
+      f.s = Math.max(f.base * 0.4, (lo - f.foot) / f.h);
+    }
+  }
+  sc.root.scale.setScalar(f.s);
+}
 let menuClock = 0;
 function updateMenu(dt) {
   menuClock += dt; const t = menuClock;
@@ -5114,8 +5164,12 @@ function updateMenu(dt) {
       rig.left_arm.rx = Math.sin(t * 2) * 8; rig.right_arm.rx = -Math.sin(t * 2) * 8;
     }
   }
-  if (hFov !== 45) { hFov = 45; applyFov(); }
+  const aspect = innerWidth / innerHeight;                           // on a window wider than 16:9 keep the same VERTICAL view as 16:9 (a fixed horizontal angle would zoom everyone in and push heads into the banner)
+  const wantH = aspect > 16 / 9 ? 2 * Math.atan(Math.tan(22.5 * D2R) * aspect / (16 / 9)) / D2R : 45;
+  if (Math.abs(hFov - wantH) > 0.01) { hFov = wantH; applyFov(); }
   setCam(new V3(0, 1.7, -9.5), 5, 0);
+  camera.updateMatrixWorld();
+  fitShowcase(selected);
 }
 
 /* =====================================================================
@@ -5642,6 +5696,7 @@ function handleNet(m) {
   if (t === 'win') { ggWin(m); return; }
   if (t === 'kick') { ggKick(); return; }
   if (t === 'rematch') { ggRematch(); return; }
+  if (t === 'dealt') { const r = remotes.get(m.id); if (r) hitMarker(r, m.a); return; }       // damage the server dealt for me (the web's electric shocks): hit marker + number
   if (t === 'rv') { rematchN = [m.n, m.of]; updateRematchBtn(); return; }
   if (netStateReady) {
     if (t === 'join') netRoster.set(m.id, m.name);
@@ -5720,6 +5775,42 @@ const gg = { phase: 'off', level: 0, extreme: false };
 let extremeVote = false;                              // the EXTREME switch on the menu: sent with Play, the majority of the match decides
 const ggLevels = new Map();
 const bigEl = document.getElementById('big'), ggInfoEl = document.getElementById('gginfo');
+/* ---- hit markers: an X pops at the centre of the screen (yellow for a hit, red for a kill) and the damage floats up off whoever you hit ---- */
+const hitMarkEl = document.createElement('div'); hitMarkEl.id = 'hitmark'; hitMarkEl.innerHTML = '<b></b><b></b><b></b><b></b>'; document.getElementById('hud').appendChild(hitMarkEl);
+const dmgLayer = document.createElement('div'); dmgLayer.id = 'dmgnums'; document.getElementById('hud').appendChild(dmgLayer);
+const dmgNums = new Set(), dmgCur = new Map(), dmgV = new V3();   // floating numbers; and the newest one per victim (quick hits in a row add up into it)
+let hitCrossTimer = 0;
+const dmgBodyY = v => v.kind === 'thanos' ? 2.6 : 1.3 * (v.big || 1);     // roughly where on the body the number sits (chest height)
+function hitMarker(v, amount) {                          // I just dealt `amount` to `v`
+  if (!me || mode !== 'play' || !v || !v.alive || !(amount > 0)) return;
+  const kill = v.hp !== undefined && v.hp - amount <= 0, now = performance.now();
+  hitMarkEl.style.setProperty('--hmc', kill ? '#ff3b2f' : '#ffd640'); crossEl.style.setProperty('--hmc', kill ? '#ff3b2f' : '#ffd640');
+  hitMarkEl.animate([{ opacity: 1, transform: `rotate(45deg) scale(${kill ? 0.8 : 0.65})` }, { opacity: 0, transform: `rotate(45deg) scale(${kill ? 1.9 : 1.4})` }], { duration: kill ? 460 : 260, easing: 'ease-out' });
+  crossEl.classList.add('hit'); clearTimeout(hitCrossTimer); hitCrossTimer = setTimeout(() => crossEl.classList.remove('hit'), kill ? 220 : 110);
+  let n = dmgCur.get(v);
+  if (n && n.t < 0.95 && now - n.last < 450) { n.sum += amount; n.last = now; n.t = Math.min(n.t, 0.2); n.kill = n.kill || kill; }   // (same target, right away: add to the number that is still floating)
+  else {
+    if (dmgNums.size > 30) { const old = dmgNums.values().next().value; old.el.remove(); dmgNums.delete(old); if (dmgCur.get(old.v) === old) dmgCur.delete(old.v); }
+    // the number stays on the target's body (it follows them as they move) and sits a little to one side of the middle
+    n = { v, el: document.createElement('div'), sum: amount, kill, last: now, t: 0, ox: (Math.random() < 0.5 ? -1 : 1) * uni(2.2, 4.2), oy: uni(-1.5, 0.5) };
+    n.el.className = 'dn'; dmgLayer.appendChild(n.el); dmgNums.add(n); dmgCur.set(v, n);
+  }
+  n.el.className = 'dn' + (n.kill ? ' kill' : '');
+  n.el.textContent = n.sum >= 1 ? String(Math.round(n.sum)) : n.sum.toFixed(1);
+  n.el.style.fontSize = `calc(${(2.4 + Math.min(n.sum, 60) / 60 * 2.6 + (n.kill ? 0.8 : 0)).toFixed(2)} * var(--u))`;
+}
+function updateDamageNumbers(dt) {                       // keep each number on whatever it hit, drift it up a little and fade it out
+  const W = innerWidth, H = innerHeight;
+  for (const n of dmgNums) {
+    n.t += dt;
+    if (n.t > 0.9) { n.el.remove(); dmgNums.delete(n); if (dmgCur.get(n.v) === n) dmgCur.delete(n.v); continue; }
+    const v = n.v, u = n.t / 0.9, p = dmgV.set(-v.x, v.y + dmgBodyY(v), v.z).project(camera);   // (-x: the camera lives in the mirrored world, game coordinates have x flipped)
+    if (p.z > 1 || mode !== 'play') { n.el.style.opacity = 0; continue; }
+    n.el.style.opacity = u < 0.55 ? 1 : 1 - (u - 0.55) / 0.45;
+    const rise = n.oy - 4.5 * (1 - (1 - u) * (1 - u));    // (in --u units: a short drift upwards)
+    n.el.style.transform = `translate(${((p.x * 0.5 + 0.5) * W).toFixed(1)}px, ${((-p.y * 0.5 + 0.5) * H).toFixed(1)}px) translate(calc(${n.ox.toFixed(2)} * var(--u)), calc(${rise.toFixed(2)} * var(--u))) translate(-50%, -50%) scale(${(1 + 0.45 * Math.max(0, 1 - n.t / 0.12)).toFixed(3)})`;
+  }
+}
 const ladderEl = document.createElement('div'); ladderEl.id = 'ladder'; ladderEl.className = 'hidden'; document.getElementById('hud').appendChild(ladderEl);
 function renderLadder() {                            // the gun game ladder down the left side: Thanos at the top, everyone's marker on the step they're on
   if (!NET || mode !== 'play' || freeMode || gg.phase !== 'playing') { ladderEl.classList.add('hidden'); return; }
@@ -5949,7 +6040,7 @@ document.getElementById('hud').appendChild(tArrowEl);
 const tArrowPt = tArrowEl.firstChild, tArrowLb = tArrowEl.lastChild, tArrowV = new V3();
 function thanosOnScreen(r, th) {                                        // is any part of him (feet, chest, head) inside the screen?
   for (const hy of [0.3, 1.5, 2.6, 3.5]) {
-    const p = tArrowV.set(r.x, r.y + hy, r.z).applyMatrix4(camera.matrixWorldInverse);
+    const p = tArrowV.set(-r.x, r.y + hy, r.z).applyMatrix4(camera.matrixWorldInverse);   // (-x: the camera lives in the mirrored world)
     if (p.z < 0 && Math.abs(p.x / -p.z / (th * camera.aspect)) < 1 && Math.abs(p.y / -p.z / th) < 1) return true;
   }
   return false;
@@ -5963,7 +6054,7 @@ function updateThanosArrow() {
     if (d < bd) { bd = d; target = r; }
   }
   if (!target) { tArrowEl.style.display = 'none'; return; }
-  const p = tArrowV.set(target.x, target.y + 2.4, target.z).applyMatrix4(camera.matrixWorldInverse);   // where he is relative to the camera
+  const p = tArrowV.set(-target.x, target.y + 2.4, target.z).applyMatrix4(camera.matrixWorldInverse);   // where he is relative to the camera
   let dx, dy;
   if (p.z < 0) { dx = p.x / -p.z / (th * camera.aspect); dy = p.y / -p.z / th; }       // in front of us (but off to the side / above / below)
   else { dx = -p.x; dy = -p.y; }                                      // behind us: point the way round
@@ -5986,6 +6077,7 @@ function frame() {
   sunSpin.rotation.z += dt * 0.15; sunSpin.scale.setScalar(1 + 0.025 * Math.sin(clock.elapsedTime * 2));
   renderer.render(scene, camera);
   updateThanosArrow();
+  updateDamageNumbers(dt);
 }
 frame();
 </script>
