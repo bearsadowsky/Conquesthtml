@@ -57,7 +57,7 @@ LAST_LEVEL = len(CHARACTERS) - 1   # Thanos: a kill with him wins the game
 DROP_LEVEL = CHARACTERS.index('potato')   # dying as Thanos: back down to Mr. Potato Head (in an EXTREME game: all the way back to SpongeBob)
 STALE_CAUSE_TIME = 6.0        # seconds after a level-up during which more kills from the same ability don't level you up again
 COUNTDOWN = 10                # seconds between the 2nd player clicking Play and the start
-WIN_KICK_DELAY = 5            # seconds the winner text shows before everyone is kicked
+WIN_KICK_DELAY = 12           # seconds the winner screen shows (time to vote for a rematch) before everyone who didn't is sent to the menu
 SPAWN_RADIUS = 10.0           # after a kill you reappear within this many tiles of the spawn point
 SPAWN_MIN = 0.0
 MAP_LIMIT = 280.0
@@ -105,6 +105,7 @@ class Player:
         self.stale = {}           # cause -> time until which kills by that cause no longer level you up (the old character's leftover shockwave etc.)
         self.kills = 0
         self.deaths = 0
+        self.rematch = False      # voted for a rematch on the winner screen
         self.mk = 0               # kills / deaths in the current gun game match (for the winner screen; kills / deaths above are running totals)
         self.md = 0
         self.web_task = None      # running web-electricity timer
@@ -310,6 +311,8 @@ class Game:
                 pass
         elif t == 'ready':
             await self.set_ready(player, bool(m.get('ex')))
+        elif t == 'rematch':
+            await self.set_rematch(player, bool(m.get('on', 1)))
         elif t == 'free':
             await self.set_free(player, m.get('kind'))
         elif t == 'fkind':
@@ -668,6 +671,14 @@ class Game:
         else:
             await self.send_gg()
 
+    async def set_rematch(self, player, on):
+        """The winner screen's Rematch button: everyone who votes stays for another match, the rest go back to the menu."""
+        if self.phase != 'ended' or not player.ready:
+            return
+        player.rematch = on
+        act = self.active()
+        await self.send_to(act, {'t': 'rv', 'n': sum(1 for p in act if p.rematch), 'of': len(act)})
+
     async def set_unready(self, player):
         if not player.ready or self.phase in ('countdown', 'ended'):
             return                                # locked in during the countdown
@@ -765,14 +776,16 @@ class Game:
 
     async def finish_after_win(self):
         await asyncio.sleep(WIN_KICK_DELAY)
-        await self.reset_to_lobby()
+        await self.reset_to_lobby(rematch=True)
 
-    async def reset_to_lobby(self):
-        targets = self.active()
+    async def reset_to_lobby(self, rematch=False):
+        stay = [(p, p.vote_extreme) for p in self.active() if rematch and p.rematch]   # voted for a rematch: they stay (with the same Extreme vote)
+        targets = [p for p in self.active() if not any(p is q for q, _ in stay)]
         for p in self.players.values():
             if p.free:
                 continue                          # free play carries on whatever the gun game does
             p.ready = False
+            p.rematch = False
             p.vote_extreme = False
             p.level = 0
             p.kind = 'spongebob'
@@ -783,6 +796,10 @@ class Game:
         self.cd_left = 0
         self.extreme = False
         await self.send_to(targets, {'t': 'kick'})
+        if stay:
+            await self.send_to([p for p, _ in stay], {'t': 'rematch'})
+            for p, ex in stay:
+                await self.set_ready(p, ex)       # the first one waits in the lobby, the second starts the countdown
 
     # ---------------------------------------------------------- snapshots
     async def snapshot_loop(self):
