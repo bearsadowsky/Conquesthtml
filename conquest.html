@@ -102,6 +102,16 @@
   #winner th:nth-child(2), #winner td:nth-child(2) { text-align: left; }
   #winner tr.win td { color: #ffd640; font-weight: 800; }
   #winner tr.me td { text-decoration: underline; }
+  #winner button { pointer-events: auto; margin-top: calc(1.6 * var(--u)); padding: calc(.9 * var(--u)) calc(3 * var(--u)); font: inherit; font-size: calc(2.8 * var(--u)); font-weight: 800; letter-spacing: .1em; color: #ffd640; background: rgba(255, 214, 64, .1); border: calc(.35 * var(--u)) solid #ffd640; border-radius: calc(1 * var(--u)); cursor: pointer; }
+  #winner button:hover { background: rgba(255, 214, 64, .25); }
+  #winner button.on { color: #0a1228; background: #ffd640; }
+  #ladder { position: absolute; left: max(1vw, calc(50% - 86 * var(--u))); top: calc(17 * var(--u)); display: flex; flex-direction: column; gap: calc(.35 * var(--u)); pointer-events: none; text-shadow: 0 1px 2px #000; }
+  #ladder .lrow { display: flex; align-items: center; gap: calc(.8 * var(--u)); min-height: calc(2.9 * var(--u)); padding: 0 calc(.8 * var(--u)); background: rgba(0, 0, 0, .35); border-left: calc(.35 * var(--u)) solid #3b4766; font-size: calc(1.9 * var(--u)); opacity: .55; }
+  #ladder .lrow.on { opacity: 1; background: rgba(0, 0, 0, .55); border-left-color: #96a5be; }
+  #ladder .lrow.me { border-left-color: #ffd640; }
+  #ladder .ltag { width: calc(3.4 * var(--u)); color: #96a5be; font-weight: 800; letter-spacing: .05em; }
+  #ladder .lrow.me .ltag { color: #ffd640; }
+  #ladder .lp { max-width: calc(14 * var(--u)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
   #winner .wfoot { margin-top: calc(1.8 * var(--u)); font-size: calc(2.2 * var(--u)); color: #96a5be; }
   #board h3 { margin: 0 0 calc(1.2 * var(--u)); text-align: center; font-size: calc(3.2 * var(--u)); color: #ffd640; letter-spacing: .1em; }
   #board table { width: 100%; border-collapse: collapse; font-size: calc(2.5 * var(--u)); }
@@ -4905,6 +4915,7 @@ addEventListener('keydown', e => {
   if (e.code === 'Tab') { e.preventDefault(); showBoard(true); return; }
   if (e.repeat) return;
   keys[e.code] = true;
+  if (mode === 'play' && gg.phase === 'ended' && e.code === 'Enter') { toggleRematch(); return; }
   if (mode === 'menu') {
     const order = Object.keys(CHAR_INFO), i = order.indexOf(selected);
     if (e.code === 'ArrowLeft' || e.code === 'KeyA') selectCharacter(order[(i - 1 + order.length) % order.length]);
@@ -4959,7 +4970,7 @@ addEventListener('wheel', e => { if (mode === 'play' && me && !(me.duck_t > 0)) 
 document.addEventListener('pointerlockchange', () => {
   const locked = document.pointerLockElement === canvas;
   if (!locked) closeWheel();
-  resumeEl.classList.toggle('hidden', locked || mode !== 'play');
+  resumeEl.classList.toggle('hidden', locked || mode !== 'play' || gg.phase === 'ended');
 });
 resumeEl.addEventListener('click', () => canvas.requestPointerLock());
 
@@ -5630,6 +5641,8 @@ function handleNet(m) {
   if (t === 'lvl') { ggLevel(m); return; }
   if (t === 'win') { ggWin(m); return; }
   if (t === 'kick') { ggKick(); return; }
+  if (t === 'rematch') { ggRematch(); return; }
+  if (t === 'rv') { rematchN = [m.n, m.of]; updateRematchBtn(); return; }
   if (netStateReady) {
     if (t === 'join') netRoster.set(m.id, m.name);
     else if (t === 'leave') netRoster.delete(m.id);
@@ -5707,6 +5720,29 @@ const gg = { phase: 'off', level: 0, extreme: false };
 let extremeVote = false;                              // the EXTREME switch on the menu: sent with Play, the majority of the match decides
 const ggLevels = new Map();
 const bigEl = document.getElementById('big'), ggInfoEl = document.getElementById('gginfo');
+const ladderEl = document.createElement('div'); ladderEl.id = 'ladder'; ladderEl.className = 'hidden'; document.getElementById('hud').appendChild(ladderEl);
+function renderLadder() {                            // the gun game ladder down the left side: Thanos at the top, everyone's marker on the step they're on
+  if (!NET || mode !== 'play' || freeMode || gg.phase !== 'playing') { ladderEl.classList.add('hidden'); return; }
+  const names = new Map();
+  for (const [id, n] of netRoster) names.set(id, n);
+  for (const r of remotes.values()) names.set(r.pid, r.name);
+  const byLv = new Map();
+  for (const [id, lv] of ggLevels) { if (!byLv.has(lv)) byLv.set(lv, []); byLv.get(lv).push(id); }
+  ladderEl.textContent = '';
+  for (let lv = GUN_ORDER.length - 1; lv >= 0; lv--) {
+    const ids = byLv.get(lv) || [], row = document.createElement('div');
+    row.className = 'lrow' + (ids.length ? ' on' : '') + (lv === gg.level ? ' me' : '');
+    const tag = document.createElement('span'); tag.className = 'ltag'; tag.textContent = (CHAR_INFO[GUN_ORDER[lv]] || {}).initials || '?'; row.appendChild(tag);
+    for (const id of ids) {
+      const p = document.createElement('span'); p.className = 'lp';
+      p.textContent = id === NET.my_id ? 'YOU' : String(names.get(id) || `Player ${id}`);
+      p.style.color = id === NET.my_id ? '#ffd640' : REMOTE_COLORS[id % REMOTE_COLORS.length];
+      row.appendChild(p);
+    }
+    ladderEl.appendChild(row);
+  }
+  ladderEl.classList.remove('hidden');
+}
 let bigTimer = 0;
 function setBig(text, cls = '', secs = 0) {
   clearTimeout(bigTimer);
@@ -5714,6 +5750,7 @@ function setBig(text, cls = '', secs = 0) {
   if (secs) bigTimer = setTimeout(() => { bigEl.textContent = ''; }, secs * 1000);
 }
 function ggHud() {
+  renderLadder();
   if (!NET || mode !== 'play') { ggInfoEl.textContent = ''; return; }
   if (freeMode) { ggInfoEl.textContent = `FREE PLAY   ${CHAR_INFO[me ? me.kind : selected].name}\n[ and ] switch character   -   Hold Tab: leaderboard`; return; }
   const last = GUN_ORDER.length - 1, lv = gg.level;
@@ -5760,6 +5797,7 @@ function ggState(m) {
 }
 function ggLevel(m) {                                // someone got a kill and moved up
   ggLevels.set(m.id, m.level);
+  renderLadder();
   if (me && m.id !== NET.my_id) {                    // everyone else hears about Thanos
     const nm = String((remotes.get(m.id) || {}).name || netRoster.get(m.id) || 'Someone');
     if (m.kind === 'thanos') setBig(`${nm.toUpperCase()} IS THANOS!`, 'boss', 3.5);
@@ -5774,7 +5812,17 @@ function ggLevel(m) {                                // someone got a kill and m
 }
 const winnerEl = document.getElementById('winner');
 let winnerTimer = 0;
-function hideWinner() { clearInterval(winnerTimer); winnerEl.classList.add('hidden'); winnerEl.textContent = ''; }
+let rematchOn = false, rematchBtn = null, rematchN = [0, 0];
+function hideWinner() { clearInterval(winnerTimer); winnerEl.classList.add('hidden'); winnerEl.textContent = ''; rematchBtn = null; rematchOn = false; }
+function updateRematchBtn() {
+  if (!rematchBtn) return;
+  rematchBtn.className = rematchOn ? 'on' : '';
+  rematchBtn.textContent = (rematchOn ? 'REMATCH \u2713' : 'REMATCH') + (rematchN[1] ? `  ${rematchN[0]}/${rematchN[1]}` : '') + '   [Enter]';
+}
+function toggleRematch() {                           // vote for another match (click it, or press Enter): everyone who votes stays, the rest go back to the menu
+  if (!NET || gg.phase !== 'ended' || !rematchBtn) return;
+  rematchOn = !rematchOn; NET.send({ t: 'rematch', on: rematchOn ? 1 : 0 }); updateRematchBtn();
+}
 function showWinner(m) {                             // the results screen: who won and how everyone did, until everyone is sent back to the menu
   hideWinner();
   const mine = m.id === NET.my_id;
@@ -5791,9 +5839,10 @@ function showWinner(m) {                             // the results screen: who 
     tr.insertCell().textContent = kills; tr.insertCell().textContent = deaths;
   });
   winnerEl.appendChild(tb);
+  rematchBtn = document.createElement('button'); rematchN = [0, (m.rows || []).length]; rematchBtn.addEventListener('click', toggleRematch); updateRematchBtn(); winnerEl.appendChild(rematchBtn);
   const foot = document.createElement('div'); foot.className = 'wfoot'; winnerEl.appendChild(foot);
   let left = Math.max(1, Math.round(m.delay || 5));
-  const tick = () => { foot.textContent = `Back to the menu in ${left}...`; left = Math.max(0, left - 1); };
+  const tick = () => { foot.textContent = rematchOn ? `Next match in ${left}...` : `Back to the menu in ${left}...  (vote Rematch to stay)`; left = Math.max(0, left - 1); };
   tick(); winnerTimer = setInterval(tick, 1000);
   winnerEl.classList.remove('hidden');
 }
@@ -5804,6 +5853,14 @@ function ggWin(m) {                                  // a kill with Thanos
   else setBig(m.text || `${m.name} WON!`, 'win');
 }
 function ggKick() { hideWinner(); if (me) returnToMenu(); }
+function ggRematch() {                               // the server kept me in the gun game for another match: back to level 1 with full health
+  hideWinner(); if (!me) return;
+  gg.phase = 'lobby'; gg.level = 0; ggLevels.clear();
+  switchCharacter(GUN_ORDER[0], SPAWN_X, 0);
+  setBig('');
+  resumeEl.classList.toggle('hidden', document.pointerLockElement === canvas);   // (if the mouse was freed to click the button: click to get back in)
+  ggHud();
+}
 
 function startGame(free = false) {
   if (mode === 'play') return;
