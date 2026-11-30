@@ -92,6 +92,17 @@
   #online { position: absolute; left: max(1vw, calc(50% - 86 * var(--u))); top: calc(4 * var(--u)); background: rgba(0,0,0,.5); padding: calc(.6 * var(--u)) calc(1.2 * var(--u)); font-size: calc(2.25 * var(--u)); white-space: pre; }
   #online:empty { display: none; }
   #board { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 20; min-width: calc(60 * var(--u)); max-width: 92vw; padding: calc(2 * var(--u)) calc(3 * var(--u)); background: rgba(8, 15, 36, .88); border: calc(.3 * var(--u)) solid #ffd640; color: #fff; pointer-events: none; text-shadow: 0 1px 3px #000; }
+  #winner { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 25; min-width: calc(64 * var(--u)); max-width: 92vw; padding: calc(2.4 * var(--u)) calc(4 * var(--u)); background: rgba(8, 15, 36, .93); border: calc(.4 * var(--u)) solid #ffd640; box-shadow: 0 0 calc(4 * var(--u)) rgba(255, 214, 64, .45); color: #fff; text-align: center; pointer-events: none; text-shadow: 0 1px 3px #000; }
+  #winner h2 { margin: 0; font-size: calc(7 * var(--u)); letter-spacing: .08em; color: #ffd640; }
+  #winner h2.lose { color: #ff6a4a; }
+  #winner .wsub { margin: calc(.4 * var(--u)) 0 calc(1.6 * var(--u)); font-size: calc(2.4 * var(--u)); letter-spacing: .2em; color: #ff4a2a; font-weight: 800; }
+  #winner table { width: 100%; border-collapse: collapse; font-size: calc(2.5 * var(--u)); }
+  #winner th { color: #96a5be; font-weight: 600; text-align: right; padding: calc(.4 * var(--u)) calc(1.5 * var(--u)); }
+  #winner td { text-align: right; padding: calc(.5 * var(--u)) calc(1.5 * var(--u)); }
+  #winner th:nth-child(2), #winner td:nth-child(2) { text-align: left; }
+  #winner tr.win td { color: #ffd640; font-weight: 800; }
+  #winner tr.me td { text-decoration: underline; }
+  #winner .wfoot { margin-top: calc(1.8 * var(--u)); font-size: calc(2.2 * var(--u)); color: #96a5be; }
   #board h3 { margin: 0 0 calc(1.2 * var(--u)); text-align: center; font-size: calc(3.2 * var(--u)); color: #ffd640; letter-spacing: .1em; }
   #board table { width: 100%; border-collapse: collapse; font-size: calc(2.5 * var(--u)); }
   #board th { color: #96a5be; font-weight: 600; text-align: right; padding: calc(.4 * var(--u)) calc(1.5 * var(--u)); }
@@ -147,6 +158,7 @@
   <div id="msg"></div>
   <div id="gginfo"></div>
   <div id="big"></div>
+  <div id="winner" class="hidden"></div>
   <div id="weapon"></div>
   <div id="wheel" class="hidden"></div>
 </div>
@@ -769,7 +781,7 @@ const THANOS_SPINE_Y = 0.7, THANOS_SCALE = 1.15, THANOS_LIFT = 0.45, THANOS_LEG 
 /* ---- hit shapes: every character used to be one sphere (radius 0.95, 1 unit above the feet). That fits a normal body but not Thanos (about 3.7 tall, head about 3.2 up), so shots went under his head and through his chest. Thanos is now a stack of spheres that follow his real body. [height above feet, radius] ---- */
 const DEFAULT_HIT = [[1.0, 0.95]];
 const THANOS_HIT = [[3.15, 0.55], [2.35, 0.95], [1.65, 0.75], [1.0, 0.6], [0.4, 0.55]];   // head, chest + shoulders, waist, upper legs, lower legs
-const hitShape = v => v.kind === 'thanos' ? THANOS_HIT : DEFAULT_HIT;
+const hitShape = v => v.kind === 'thanos' ? THANOS_HIT : (v.big || 1) > 1 ? [[1.0 * v.big, 0.95 * v.big]] : DEFAULT_HIT;   // (giant Homer: the same sphere, but as big as his body)
 function hitDist(v, p) {                                   // distance from a point to the victim's body, on the same scale as the old "distance to the centre" tests (inside the body = under 0.95)
   let best = 1e9;
   for (const [hy, r] of hitShape(v)) best = Math.min(best, Math.hypot(p.x - v.x, p.y - (v.y + hy), p.z - v.z) - r + 0.95);
@@ -5465,6 +5477,8 @@ class RemotePlayer {
     if (this.kind === 'homer') {                                      // the giant donut: eating it, then the shaking, growing and green glow
       if (this.eat_t !== null) updateHomerEat(this, dt);
       updateHomerPower(this, dt);
+      const B = this.big || 1;                                       // giant: the health bar and name tag ride above his head, not inside it
+      if (B !== this.tag_big) { this.tag_big = B; this.bar.sprite.position.y = 3.0 * B; this.name_tag.sprite.position.y = 3.4 * B; }
     }
     if (this.kind === 'homer') {                                      // Homer's choke, seen from outside: bend right over, arms down, then straighten up squeezing
       const kc = Math.min(1, 30 * dt);
@@ -5718,7 +5732,7 @@ function switchCharacter(kind, tx, tz) {            // become another character:
   Object.assign(me, { x, z, y: height(x, z), yaw, pitch });
   me.body.ry = bodyRy; me.root.position.set(me.x, me.y, me.z); me.camPos.set(me.x, me.y + 1.6, me.z);
   me.hp = me.max_hp; me.bar.set(1);
-  for (const e of effects) if (e.owner === oldMe && (e instanceof KoolShockwave || e instanceof GhostShip || e instanceof BlackHole)) e.owner = me;   // your old character's shockwave / ship must not hurt the new you
+  for (const e of effects) if (e.owner === oldMe && (e instanceof KoolShockwave || e instanceof GhostShip || e instanceof BlackHole || e instanceof PowerBeam || e instanceof RealityBeam || e instanceof SoulVines)) e.owner = me;   // your old character's shockwave / ship / Thanos beam must not hurt the new you (dying as Thanos with a Power Stone blast still in the air)
   crossEl.style.setProperty('--gap', 'calc(1.8 * var(--u))');
   selected = kind;
 }
@@ -5758,12 +5772,38 @@ function ggLevel(m) {                                // someone got a kill and m
   else showMsg(`LEVEL UP!  You are now ${CHAR_INFO[m.kind].name}`, 2.5);
   ggHud();
 }
-function ggWin(m) {                                  // a kill with Vader: show it in red until everyone is kicked
+const winnerEl = document.getElementById('winner');
+let winnerTimer = 0;
+function hideWinner() { clearInterval(winnerTimer); winnerEl.classList.add('hidden'); winnerEl.textContent = ''; }
+function showWinner(m) {                             // the results screen: who won and how everyone did, until everyone is sent back to the menu
+  hideWinner();
+  const mine = m.id === NET.my_id;
+  const h2 = document.createElement('h2'); h2.textContent = mine ? 'YOU WIN!' : `${String(m.name).toUpperCase()} WINS!`; if (!mine) h2.className = 'lose'; winnerEl.appendChild(h2);
+  if (m.ex) { const sub = document.createElement('div'); sub.className = 'wsub'; sub.textContent = 'EXTREME MATCH'; winnerEl.appendChild(sub); }
+  else h2.style.marginBottom = 'calc(1.6 * var(--u))';
+  const tb = document.createElement('table'), hr = tb.insertRow();
+  for (const c of ['#', 'Player', 'Reached', 'Kills', 'Deaths']) { const th = document.createElement('th'); th.textContent = c; hr.appendChild(th); }
+  (m.rows || []).forEach(([id, name, lv, kills, deaths], i) => {
+    const tr = tb.insertRow(); if (id === m.id) tr.className = 'win'; if (id === NET.my_id) tr.className += ' me';
+    tr.insertCell().textContent = i + 1;
+    tr.insertCell().textContent = (id === m.id ? '\u2605 ' : '') + name + (id === NET.my_id ? ' (you)' : '');
+    tr.insertCell().textContent = (CHAR_INFO[GUN_ORDER[lv]] || CHAR_INFO.spongebob).short;
+    tr.insertCell().textContent = kills; tr.insertCell().textContent = deaths;
+  });
+  winnerEl.appendChild(tb);
+  const foot = document.createElement('div'); foot.className = 'wfoot'; winnerEl.appendChild(foot);
+  let left = Math.max(1, Math.round(m.delay || 5));
+  const tick = () => { foot.textContent = `Back to the menu in ${left}...`; left = Math.max(0, left - 1); };
+  tick(); winnerTimer = setInterval(tick, 1000);
+  winnerEl.classList.remove('hidden');
+}
+function ggWin(m) {                                  // a kill with Thanos
   if (!me) return;
   gg.phase = 'ended';
-  setBig(m.text || `${m.name} WON!`, 'win');
+  if (m.rows && m.rows.length) { setBig(''); showWinner(m); }
+  else setBig(m.text || `${m.name} WON!`, 'win');
 }
-function ggKick() { if (me) returnToMenu(); }
+function ggKick() { hideWinner(); if (me) returnToMenu(); }
 
 function startGame(free = false) {
   if (mode === 'play') return;
@@ -5805,6 +5845,7 @@ function startGame(free = false) {
   resumeEl.classList.add('hidden');
 }
 function returnToMenu() {
+  hideWinner();
   if (!me) return;
   if (me.kind === 'homer') homerReleaseChoke(me);
   setChokeFlash(false);
@@ -5849,21 +5890,26 @@ const clock = new THREE.Clock();
 const tArrowEl = document.createElement('div'); tArrowEl.id = 'tarrow'; tArrowEl.innerHTML = '<div class="tpt"></div><div class="tlb"></div>';
 document.getElementById('hud').appendChild(tArrowEl);
 const tArrowPt = tArrowEl.firstChild, tArrowLb = tArrowEl.lastChild, tArrowV = new V3();
+function thanosOnScreen(r, th) {                                        // is any part of him (feet, chest, head) inside the screen?
+  for (const hy of [0.3, 1.5, 2.6, 3.5]) {
+    const p = tArrowV.set(r.x, r.y + hy, r.z).applyMatrix4(camera.matrixWorldInverse);
+    if (p.z < 0 && Math.abs(p.x / -p.z / (th * camera.aspect)) < 1 && Math.abs(p.y / -p.z / th) < 1) return true;
+  }
+  return false;
+}
 function updateThanosArrow() {
+  const th = Math.tan(camera.fov * D2R / 2);
   let target = null, bd = 1e9;
-  if (NET && me && mode === 'play') for (const r of remotes.values()) {
-    if (r.kind !== 'thanos' || !r.alive || r.ghost) continue;
+  if (NET && me && mode === 'play' && !freeMode && gg.phase === 'playing') for (const r of remotes.values()) {   // (gun game only: in free play anyone can pick Thanos)
+    if (r.kind !== 'thanos' || !r.alive || r.ghost || thanosOnScreen(r, th)) continue;   // one you can already see needs no arrow
     const d = Math.hypot(r.x - me.x, r.z - me.z);
     if (d < bd) { bd = d; target = r; }
   }
   if (!target) { tArrowEl.style.display = 'none'; return; }
   const p = tArrowV.set(target.x, target.y + 2.4, target.z).applyMatrix4(camera.matrixWorldInverse);   // where he is relative to the camera
-  const th = Math.tan(camera.fov * D2R / 2);
   let dx, dy;
-  if (p.z < 0) {                                                        // in front of us
-    dx = p.x / -p.z / (th * camera.aspect); dy = p.y / -p.z / th;
-    if (Math.abs(dx) < 0.9 && Math.abs(dy) < 0.86) { tArrowEl.style.display = 'none'; return; }   // on screen: no arrow needed
-  } else { dx = -p.x; dy = -p.y; }                                      // behind us: point the way round
+  if (p.z < 0) { dx = p.x / -p.z / (th * camera.aspect); dy = p.y / -p.z / th; }       // in front of us (but off to the side / above / below)
+  else { dx = -p.x; dy = -p.y; }                                      // behind us: point the way round
   const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
   const k = Math.min(0.84 / Math.max(Math.abs(dx), 1e-4), 0.76 / Math.max(Math.abs(dy), 1e-4));    // slide out to the edge of the screen
   const W = innerWidth, H = innerHeight, x = W / 2 + dx * k * W / 2, y = H / 2 - dy * k * H / 2;
