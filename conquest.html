@@ -132,10 +132,14 @@
   #board td.sel { color: #7887a5; font-size: .8em; }
   #gginfo { position: absolute; left: max(1vw, calc(50% - 86 * var(--u))); top: calc(9 * var(--u)); background: rgba(0,0,0,.5); padding: calc(.6 * var(--u)) calc(1.2 * var(--u)); font-size: calc(2.25 * var(--u)); white-space: pre; }
   #gginfo:empty { display: none; }
-  #extreme { display: none; position: absolute; left: 50%; top: calc(23.5 * var(--u)); transform: translateX(-50%); width: calc(40 * var(--u)); height: calc(6.4 * var(--u)); border: calc(.35 * var(--u)) solid #5b6a88; border-radius: calc(1 * var(--u)); font: inherit; font-size: calc(2.9 * var(--u)); font-weight: 800; letter-spacing: .12em; color: #96a5be; background: rgba(8, 15, 36, .85); cursor: pointer; z-index: 2; }
+  #extreme { display: none; position: absolute; left: calc(50% - 1 * var(--u)); top: calc(23.5 * var(--u)); transform: translateX(-100%); width: calc(36 * var(--u)); height: calc(6.4 * var(--u)); border: calc(.35 * var(--u)) solid #5b6a88; border-radius: calc(1 * var(--u)); font: inherit; font-size: calc(2.9 * var(--u)); font-weight: 800; letter-spacing: .12em; color: #96a5be; background: rgba(8, 15, 36, .85); cursor: pointer; z-index: 2; }
   #extreme:hover { border-color: #9fb0cf; }
   #extreme.on { color: #fff; border-color: #ff4a2a; background: #b8260f; box-shadow: 0 0 calc(2.4 * var(--u)) rgba(255, 74, 42, .75); }
   #extreme.on:hover { background: #d4300f; }
+  #mapvote { display: none; position: absolute; left: calc(50% + 1 * var(--u)); top: calc(23.5 * var(--u)); width: calc(36 * var(--u)); height: calc(6.4 * var(--u)); border: calc(.35 * var(--u)) solid #5b6a88; border-radius: calc(1 * var(--u)); font: inherit; font-size: calc(2.9 * var(--u)); font-weight: 800; letter-spacing: .12em; color: #96a5be; background: rgba(8, 15, 36, .85); cursor: pointer; z-index: 2; }
+  #mapvote:hover { border-color: #9fb0cf; }
+  #mapvote.on { color: #fff; border-color: #ffb43a; background: #a8681a; box-shadow: 0 0 calc(2.4 * var(--u)) rgba(255, 180, 58, .7); }
+  #mapvote.on:hover { background: #c47a20; }
   #extremeNote { display: none; position: absolute; left: 0; right: 0; top: calc(30.4 * var(--u)); text-align: center; font-size: calc(1.7 * var(--u)); color: #96a5be; pointer-events: none; }
   #big { position: absolute; left: 0; right: 0; top: calc(40 * var(--u)); transform: translateY(-50%); text-align: center; font-size: calc(6.5 * var(--u)); font-weight: 800; line-height: 1.2; white-space: pre; text-shadow: 0 .3vh .9vh #000; }
   #big.win { color: #ff2a2a; font-size: calc(11 * var(--u)); }
@@ -154,7 +158,8 @@
   <div class="ctr" id="title">CONQUEST</div>
   <div class="ctr" id="sub">GUN GAME  -  GET KILLS TO CLIMB, WIN WITH A THANOS KILL</div>
   <button id="extreme">EXTREME: OFF</button>
-  <div id="extremeNote">Die as Thanos and you drop to Mr. Potato Head. EXTREME: all the way back to SpongeBob. In a public match the majority decides.</div>
+  <button id="mapvote">MAP: PLAINS</button>
+  <div id="extremeNote">Die as Thanos and you drop to Mr. Potato Head. EXTREME: all the way back to SpongeBob. In a public match the majority decides.<br>Map vote: Plains or the Colosseum, the majority decides too. Free Play is always on the plains.</div>
   <div class="panel" id="left">
     <div class="ctr dim" id="lsel">SELECTED</div>
     <div class="ctr" id="hname"></div>
@@ -373,7 +378,14 @@ const wuni = (a, b) => a + (b - a) * wrng();
 const TERRAIN_SIZE = 600;
 const HILLS = Array.from({ length: 16 }, () => [wuni(-230, 230), wuni(-230, 230), wuni(2.5, 5.5), wuni(20, 40)]);
 function smoothstep(a, b, v) { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
+let ARENA = false;                                   // true while a Colosseum gun game is running: height() then describes the arena instead of the plains
+const ARENA_R = 32;                                  // the sand floor's radius; the wall starts there
+function arenaHeight(x, z) {                         // flat sand inside, then the wall and stepped seating (so shots stop on them)
+  const r = Math.hypot(x, z);
+  return r < ARENA_R ? 0 : Math.min(25, 9 + 4 * Math.floor((r - ARENA_R) / 4));
+}
 function height(x, z) {
+  if (ARENA) return arenaHeight(x, z);
   let h = 0.9 * (0.5 + 0.5 * Math.sin(x * 0.045 + 1.3) * Math.sin(z * 0.040 + 0.4));
   let cubes = 0;
   for (const [hx, hz, ha, hs] of HILLS) {
@@ -392,6 +404,7 @@ function grassColor(x, z, h) {
   return GRASS_LOW.map((lo, i) => lo + (GRASS_HIGH[i] - lo) * t);
 }
 
+const plainsStart = world.children.length;           // everything built from here to the sky is the plains map (it can be hidden for the Colosseum)
 // floor
 {
   const g = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000), getMat(rgb(...GRASS_LOW)));
@@ -491,6 +504,52 @@ for (let i = 0; i < 60; i++) {
   const x = wuni(-250, 250), z = wuni(-250, 250), size = wuni(0.9, 1.7);
   if (Math.hypot(x, z) > 8) makeBush(x, z, size);
 }
+const plainsGroup = new THREE.Group();
+plainsGroup.add(...world.children.slice(plainsStart));
+world.add(plainsGroup);
+const plainsBushes = bushLumps.slice();
+
+/* ---- the Colosseum: a small round arena (sand floor, stone wall with arches, stepped seating) ---- */
+const arenaGroup = new THREE.Group();
+arenaGroup.visible = false;
+world.add(arenaGroup);
+{
+  const SAND = rgb(226, 200, 140), SAND_DK = rgb(205, 176, 116), STONE = rgb(204, 184, 144), STONE_DK = rgb(172, 150, 110), STONE_LT = rgb(222, 206, 170), DARK = rgb(62, 46, 36);
+  const flat = (geo, col, y) => { const m = new THREE.Mesh(geo, getMat(col)); m.rotation.x = -Math.PI / 2; m.position.y = y; arenaGroup.add(m); return m; };
+  const tube = (r, h, y, col) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 64, 1, true), getMat(col)); m.position.y = y + h / 2; arenaGroup.add(m); return m; };
+  flat(new THREE.CircleGeometry(2000, 8), GRASS_LOW_RGB(), -0.05);                 // the land all round
+  flat(new THREE.CircleGeometry(ARENA_R, 64), SAND, 0.01);                          // the sand floor
+  flat(new THREE.RingGeometry(ARENA_R * 0.62, ARENA_R * 0.66, 64), SAND_DK, 0.02);   // a painted ring...
+  flat(new THREE.RingGeometry(0.01, 2.2, 32), SAND_DK, 0.02);                       // ...and a spot in the middle
+  flat(new THREE.RingGeometry(ARENA_R - 1.2, ARENA_R, 64), STONE_DK, 0.03);          // worn stone at the foot of the wall
+  tube(ARENA_R, 9, 0, STONE);                                                       // the wall
+  for (let k = 0; k < 5; k++) {                                                      // stepped seating: a riser and a tread per tier
+    const r = ARENA_R + 4 * k, h = 9 + 4 * k;
+    if (k > 0) tube(r, 4, h - 4, k % 2 ? STONE_DK : STONE);
+    flat(new THREE.RingGeometry(r, k === 4 ? 70 : r + 4, 64), k % 2 ? STONE : STONE_LT, h + 0.02);
+  }
+  const N = 20;                                                                      // arches and pillars all round the wall
+  for (let i = 0; i < N; i++) {
+    const a = i / N * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
+    const arch = G(arenaGroup, [ca * (ARENA_R - 0.15), 0, sa * (ARENA_R - 0.15)]); arch.ry = 90 - a / D2R;
+    part(arch, 'cube', [0, 2.1, 0], [3.4, 4.2, 0.3], DARK);
+    part(arch, 'sphere', [0, 4.2, 0], [3.4, 2.4, 0.3], DARK);
+    const pa = (i + 0.5) / N * Math.PI * 2, pil = G(arenaGroup, [Math.cos(pa) * (ARENA_R + 0.2), 0, Math.sin(pa) * (ARENA_R + 0.2)]); pil.ry = 90 - pa / D2R;
+    part(pil, 'cube', [0, 4.9, -0.25], [1.5, 9.8, 1.0], STONE_LT);
+    part(pil, 'cube', [0, 9.9, -0.25], [1.9, 0.5, 1.4], STONE_DK);
+  }
+  tube(ARENA_R - 0.05, 0.8, 9, STONE_DK);                                            // the rim of the wall
+}
+function GRASS_LOW_RGB() { return rgb(...GRASS_LOW); }
+function setMapGeometry(on) {                                                        // swap the map: which group shows, what the player collides with
+  if (ARENA === on) return false;
+  ARENA = on;
+  plainsGroup.visible = !on; arenaGroup.visible = on;
+  bushLumps.length = 0;
+  if (!on) bushLumps.push(...plainsBushes);                                          // the plains' bushes are solid again; the Colosseum has none
+  return true;
+}
+
 // sky dome
 const sky = (() => {
   const geo = new THREE.SphereGeometry(1000, 32, 20);
@@ -4849,6 +4908,10 @@ function updatePlayer(o, dt) {
     if (o.y >= top - Player.STEP_UP) continue;
     if (d > 1e-6) { const kk = 1 / Math.sqrt(d); o.x = cx + ddx * kk; o.z = cz + ddz * kk; } else o.x += rx + pr;
   }
+  if (ARENA) {                                                  // the Colosseum wall: you cannot walk (or be thrown) into the stands
+    const lim = ARENA_R - 0.6 - pr, rr = Math.hypot(o.x, o.z);
+    if (rr > lim) { o.x *= lim / rr; o.z *= lim / rr; }
+  }
   let groundY = height(o.x, o.z);
   for (const [cx, cy, cz, rx, ry, rz] of bushLumps) {
     const ddx = o.x - cx, ddz = o.z - cz, d = (ddx / (rx + pr * 0.5)) ** 2 + (ddz / (rz + pr * 0.5)) ** 2;
@@ -5772,6 +5835,7 @@ function pumpNet() { for (const m of NET.inbox.splice(0)) handleNet(m); }
 /* ---- gun game: the server runs the ladder, the lobby countdown and the win ---- */
 const GUN_ORDER = ['spongebob', 'jack', 'wick', 'homer', 'spiderman', 'koolaid', 'ironman', 'potato', 'warden', 'thanos'];          // spongebob, jack, wick, homer, spiderman, koolaid, ironman, potato (Mr. Potato Head), warden (Vader), thanos (last: a kill with him wins)
 const gg = { phase: 'off', level: 0, extreme: false };
+let mapVote = false;                                  // the MAP switch on the menu: sent with Play (Colosseum or plains), the majority of the match decides
 let extremeVote = false;                              // the EXTREME switch on the menu: sent with Play, the majority of the match decides
 const ggLevels = new Map();
 const bigEl = document.getElementById('big'), ggInfoEl = document.getElementById('gginfo');
@@ -5871,18 +5935,25 @@ function freeSwitch(kind) {                       // free play: become another c
   showMsg(`You are now ${CHAR_INFO[kind].name}`, 1.5);
   ggHud();
 }
+function setMap(on) {                                // Plains or Colosseum: swap the map and (if I am in a match) put me at a spot on the new one
+  if (!setMapGeometry(on) || !me) return;
+  const a = ((NET ? NET.my_id : 1) - 1) / 5 * Math.PI * 2, x = on ? Math.cos(a) * 14 : SPAWN_X, z = on ? Math.sin(a) * 14 : 0;
+  Object.assign(me, { x, z, y: height(x, z), vy: 0 });
+  me.root.position.set(me.x, me.y, me.z); me.camPos.set(me.x, me.y + 1.6, me.z);
+}
 function ggState(m) {
   ggLevels.clear();
   for (const k in (m.lv || {})) ggLevels.set(parseInt(k, 10), m.lv[k]);
   const prev = gg.phase;
   gg.phase = m.phase; gg.extreme = !!m.ex;
   if (!me) return;
+  setMap(m.phase === 'playing' && !!m.ar && !freeMode);      // only a running Colosseum match is in the arena; free play is always the plains
   const lv = ggLevels.get(NET.my_id);
   if (lv !== undefined) { gg.level = lv; if (GUN_ORDER[lv] !== me.kind) switchCharacter(GUN_ORDER[lv]); }
   if (m.phase === 'lobby') setBig('Waiting for another player...\nHold H to go back to the menu');
-  else if (m.phase === 'countdown') setBig(`Game starts in ${m.left}` + (m.xv ? `\nExtreme votes: ${m.xv}/${m.ready}` : ''));
+  else if (m.phase === 'countdown') setBig(`Game starts in ${m.left}` + (m.xv ? `\nExtreme votes: ${m.xv}/${m.ready}` : '') + (m.av ? `\nColosseum votes: ${m.av}/${m.ready}` : ''));
   else if (m.phase === 'playing') {
-    if (prev === 'countdown') setBig(gg.extreme ? 'GO!\nEXTREME MODE' : 'GO!', '', 1.5); else { setBig(''); showMsg('Game in progress - catch up!' + (gg.extreme ? '  (EXTREME MODE)' : ''), 2.5); }
+    if (prev === 'countdown') setBig((m.ar ? 'GO!\nTHE COLOSSEUM' : 'GO!') + (gg.extreme ? '\nEXTREME MODE' : ''), '', 1.5); else { setBig(''); showMsg('Game in progress - catch up!' + (gg.extreme ? '  (EXTREME MODE)' : ''), 2.5); }
   }
   ggHud();
 }
@@ -5946,6 +6017,7 @@ function ggWin(m) {                                  // a kill with Thanos
 function ggKick() { hideWinner(); if (me) returnToMenu(); }
 function ggRematch() {                               // the server kept me in the gun game for another match: back to level 1 with full health
   hideWinner(); if (!me) return;
+  setMap(false);                                     // (the lobby and the countdown are on the plains; the vote decides the map when it starts)
   gg.phase = 'lobby'; gg.level = 0; ggLevels.clear();
   switchCharacter(GUN_ORDER[0], SPAWN_X, 0);
   setBig('');
@@ -5979,7 +6051,7 @@ function startGame(free = false) {
     } else {
       gg.phase = 'lobby'; gg.level = 0; ggHud();
       setBig('Waiting for another player...\nHold H to go back to the menu');
-      NET.send({ t: 'ready', ex: extremeVote ? 1 : 0 });   // I clicked Play (and whether I want EXTREME)
+      NET.send({ t: 'ready', ex: extremeVote ? 1 : 0, ar: mapVote ? 1 : 0 });   // I clicked Play (and whether I want EXTREME)
     }
   } else {
     for (let i = 0; i < 8; i++) {                     // eight target dummies in a ring around the spawn
@@ -5995,6 +6067,7 @@ function startGame(free = false) {
 function returnToMenu() {
   hideWinner();
   if (!me) return;
+  setMap(false);                                       // the menu and free play are always on the plains
   if (me.kind === 'homer') homerReleaseChoke(me);
   setChokeFlash(false);
   ghostPos = { x: me.x, y: me.y, z: me.z, ry: me.body.ry, yaw: me.yaw };
@@ -6018,11 +6091,13 @@ function returnToMenu() {
 }
 const extremeBtn = document.getElementById('extreme');
 extremeBtn.addEventListener('click', () => { extremeVote = !extremeVote; extremeBtn.classList.toggle('on', extremeVote); extremeBtn.textContent = extremeVote ? 'EXTREME: ON' : 'EXTREME: OFF'; });
+const mapBtn = document.getElementById('mapvote');
+mapBtn.addEventListener('click', () => { mapVote = !mapVote; mapBtn.classList.toggle('on', mapVote); mapBtn.textContent = mapVote ? 'MAP: COLOSSEUM' : 'MAP: PLAINS'; });
 document.getElementById('play').addEventListener('click', () => startGame());
 document.getElementById('free').addEventListener('click', () => startGame(true));
 if (NET) {
   document.getElementById('right').classList.add('online');
-  extremeBtn.style.display = 'block'; document.getElementById('extremeNote').style.display = 'block';   // the extreme switch only matters online
+  extremeBtn.style.display = 'block'; mapBtn.style.display = 'block'; document.getElementById('extremeNote').style.display = 'block';   // the extreme switch only matters online
   document.getElementById('rsub').textContent = 'Online as ' + NET.name;
   document.getElementById('renter').textContent = 'ENTER: gun game   -   F: free play (any character)';
 }
