@@ -14,7 +14,7 @@ Gun game and free play share the server and the map, but nothing else.
 MAPS: when a gun game match starts, the players' MAP votes decide where it is played: the Plains (the big normal map) or
 the Colosseum (a much smaller round arena). A strict majority of Colosseum votes picks it; a tie stays on the Plains.
 Free play is always on the Plains. The chosen map is sent to the clients in the 'gg' message ('mp'); the lobby and
-countdown are always on the Plains.
+countdown are a plain white box.
 The server is authoritative for player HP, kills/deaths and the 8 target dummies.
 Clients send their position ~20x/sec and report hits; the server applies
 the damage and broadcasts the results.
@@ -846,7 +846,7 @@ class Game:
                 if not targets:
                     continue
                 # your own room, plus the see-through ghosts of whoever is in the menu
-                ghosts = not (room == 'gun' and self.arena == 'colosseum' and self.phase in ('playing', 'ended'))   # (menu ghosts stand on the plains: don't show them inside the Colosseum)
+                ghosts = not (room == 'gun' and (self.phase in ('lobby', 'countdown') or (self.arena == 'colosseum' and self.phase in ('playing', 'ended'))))   # (menu ghosts stand on the plains: don't show them in the white waiting box or the Colosseum)
                 snap = {str(pid): d for pid, (r, d) in data.items() if r == room or (r is None and ghosts)}
                 await self.send_to(targets, {'t': 'snap', 'p': snap})
 
