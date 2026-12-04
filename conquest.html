@@ -376,6 +376,7 @@ const wuni = (a, b) => a + (b - a) * wrng();
    STAGE 1 - WORLD
    ===================================================================== */
 const TERRAIN_SIZE = 600;
+let LOBBY = false;                  // true while waiting for a match: a plain white box
 let ARENA = false;                  // true while the match is on the Colosseum map (flat floor, round wall, no plains scenery)
 let LIM = 285;                      // how far from the middle you can go on the current map (the Colosseum shrinks it)
 const ARENA_R = 40;                 // the Colosseum floor's radius
@@ -384,7 +385,7 @@ world.add(plainsGroup);
 const HILLS = Array.from({ length: 16 }, () => [wuni(-230, 230), wuni(-230, 230), wuni(2.5, 5.5), wuni(20, 40)]);
 function smoothstep(a, b, v) { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
 function height(x, z) {
-  if (ARENA) return 0;                                // the Colosseum floor is dead flat
+  if (ARENA || LOBBY) return 0;                       // the Colosseum floor and the white box are dead flat
   let h = 0.9 * (0.5 + 0.5 * Math.sin(x * 0.045 + 1.3) * Math.sin(z * 0.040 + 0.4));
   let cubes = 0;
   for (const [hx, hz, ha, hs] of HILLS) {
@@ -583,21 +584,32 @@ const PILLAR_R = 17, PILLAR_COUNT = 6;
   for (let k = 0; k < PILLAR_COUNT; k++) {
     const a = (k + 0.5) / PILLAR_COUNT * Math.PI * 2, x = Math.cos(a) * PILLAR_R, z = Math.sin(a) * PILLAR_R;
     const sh = new THREE.Mesh(pilGeo, getMat(rgb(214, 196, 160))); sh.position.set(x, 3.5, z); arenaGroup.add(sh);
-    part(arenaGroup, 'cube', [x, 0.35, z], [3.4, 0.7, 3.4], rgb(172, 154, 122));
-    part(arenaGroup, 'cube', [x, 7.2, z], [3.2, 0.7, 3.2], rgb(236, 214, 160));
-    part(arenaGroup, 'cube', [x, 7.7, z], [2.4, 0.4, 2.4], rgb(172, 154, 122));
-    arenaLumps.push([x, 3.5, z, 1.55, 3.6, 1.55]);
+    for (const [y, h, r0, r1, col] of [[0.35, 0.7, 1.75, 1.75, rgb(172, 154, 122)], [7.2, 0.7, 1.7, 1.7, rgb(236, 214, 160)], [7.75, 0.4, 1.3, 1.3, rgb(172, 154, 122)]]) {   // (round, so the collider has no corners to walk through)
+      const c = new THREE.Mesh(new THREE.CylinderGeometry(r0, r1, h, 20), getMat(col)); c.position.set(x, y, z); arenaGroup.add(c);
+    }
+    arenaLumps.push([x, 3.5, z, 1.75, 3.6, 1.75]);
   }
+}
+const BOX_HALF = 20;                                      // the waiting room: a plain white box
+const lobbyGroup = new THREE.Group(); lobbyGroup.visible = false; world.add(lobbyGroup);
+{
+  const slab = (pos, scl, col) => { const m = new THREE.Mesh(GEO_B, getMat(col)); m.position.set(...pos); m.scale.set(...scl); lobbyGroup.add(m); };
+  const H = 16, T = 2, B = BOX_HALF + T / 2;
+  slab([0, -T / 2, 0], [BOX_HALF * 2 + T * 2, T, BOX_HALF * 2 + T * 2], rgb(236, 236, 240));           // floor
+  slab([0, H + T / 2, 0], [BOX_HALF * 2 + T * 2, T, BOX_HALF * 2 + T * 2], rgb(255, 255, 255));        // ceiling
+  slab([B, H / 2, 0], [T, H, BOX_HALF * 2 + T * 2], rgb(250, 250, 252)); slab([-B, H / 2, 0], [T, H, BOX_HALF * 2 + T * 2], rgb(250, 250, 252));
+  slab([0, H / 2, B], [BOX_HALF * 2 + T * 2, H, T], rgb(246, 246, 250)); slab([0, H / 2, -B], [BOX_HALF * 2 + T * 2, H, T], rgb(246, 246, 250));
 }
 const plainsLumps = bushLumps.slice();                    // (the bushes, kept so the plains can come back)
 let currentMap = 'plains';
 function applyMap(name) {                                 // 'plains' or 'colosseum': swap the scenery, the floor, the walls and the boundary
-  if (name !== 'colosseum') name = 'plains';
+  if (name !== 'colosseum' && name !== 'lobby') name = 'plains';
   if (name === currentMap) return;
-  currentMap = name; ARENA = name === 'colosseum';
-  plainsGroup.visible = !ARENA; arenaGroup.visible = ARENA;
-  LIM = ARENA ? ARENA_R : 285;
-  bushLumps.length = 0; bushLumps.push(...(ARENA ? arenaLumps : plainsLumps));
+  currentMap = name; ARENA = name === 'colosseum'; LOBBY = name === 'lobby';
+  plainsGroup.visible = name === 'plains'; arenaGroup.visible = ARENA; lobbyGroup.visible = LOBBY;
+  sunRig.visible = !LOBBY;                                // (the sun is drawn over everything, so it must not show through the box's walls)
+  LIM = ARENA ? ARENA_R : LOBBY ? BOX_HALF - 1.5 : 285;
+  bushLumps.length = 0; bushLumps.push(...(ARENA ? arenaLumps : LOBBY ? [] : plainsLumps));
 }
 function arenaSpawn(id) {                                 // match start in the Colosseum: everybody on a ring, facing the middle
   const a = ((id - 1) % 5) / 5 * Math.PI * 2 + 0.35, r = ARENA_R * 0.7;
@@ -5031,6 +5043,7 @@ function updatePlayer(o, dt) {
   }
 
   const gy = height(o.x, o.z);
+  o.shadow.material = getMat(currentMap === 'colosseum' ? rgb(160, 134, 88) : currentMap === 'lobby' ? rgb(200, 200, 208) : rgb(38, 105, 34));   // (a shadow that matches the floor: green on grass, darker sand, grey in the white box)
   o.shadow.position.set(o.x, gy + 0.05, o.z);
   o.shadow.scale.setScalar(Math.max(0.4, 1.0 - (o.y - gy) * 0.15) * (o.kind === 'koolaid' ? 2.0 * KOOL_SCALE : 1) * (o.big || 1));
 
@@ -6002,7 +6015,8 @@ function ggState(m) {
   gg.phase = m.phase; gg.extreme = !!m.ex;
   if (!me) return;
   if (!freeMode) {                                   // the map: the lobby and countdown are on the plains, the match itself on whatever won the vote
-    const want = (m.phase === 'playing' || m.phase === 'ended') && m.mp === 'colosseum' ? 'colosseum' : 'plains';
+    const live = m.phase === 'playing' || m.phase === 'ended';
+    const want = !live ? 'lobby' : m.mp === 'colosseum' ? 'colosseum' : 'plains';   // waiting = the white box; the match = whatever won the vote
     if (want !== currentMap) {
       applyMap(want);
       if (want === 'colosseum') { const [sx, sz] = arenaSpawn(NET.my_id); teleportMe(sx, sz); showMsg('THE COLOSSEUM', 2.5); }
@@ -6011,8 +6025,9 @@ function ggState(m) {
   }
   const lv = ggLevels.get(NET.my_id);
   if (lv !== undefined) { gg.level = lv; if (GUN_ORDER[lv] !== me.kind) switchCharacter(GUN_ORDER[lv]); }
-  if (m.phase === 'lobby') setBig('Waiting for another player...\nHold H to go back to the menu');
-  else if (m.phase === 'countdown') setBig(`Game starts in ${m.left}` + (m.xv ? `\nExtreme votes: ${m.xv}/${m.ready}` : '') + (m.mv ? `\nColosseum votes: ${m.mv}/${m.ready}` : ''));
+  const votes = `\nExtreme votes: ${m.xv || 0}/${m.ready}\nColosseum votes: ${m.mv || 0}/${m.ready}`;
+  if (m.phase === 'lobby') setBig('Waiting for another player...' + votes + '\nHold H to go back to the menu');
+  else if (m.phase === 'countdown') setBig(`Game starts in ${m.left}` + votes);
   else if (m.phase === 'playing') {
     if (prev === 'countdown') setBig((gg.extreme ? 'GO!\nEXTREME MODE' : 'GO!') + (m.mp === 'colosseum' ? '\nTHE COLOSSEUM' : ''), '', 1.5); else { setBig(''); showMsg('Game in progress - catch up!' + (gg.extreme ? '  (EXTREME MODE)' : ''), 2.5); }
   }
@@ -6079,7 +6094,7 @@ function ggKick() { hideWinner(); if (me) returnToMenu(); }
 function ggRematch() {                               // the server kept me in the gun game for another match: back to level 1 with full health
   hideWinner(); if (!me) return;
   gg.phase = 'lobby'; gg.level = 0; ggLevels.clear();
-  applyMap('plains');                                 // (the lobby is always on the plains)
+  applyMap('lobby');                                  // (waiting is always in the white box)
   switchCharacter(GUN_ORDER[0], SPAWN_X, 0);
   setBig('');
   resumeEl.classList.toggle('hidden', document.pointerLockElement === canvas);   // (if the mouse was freed to click the button: click to get back in)
@@ -6112,6 +6127,7 @@ function startGame(free = false) {
       NET.send({ t: 'free', kind: selected });        // I clicked Free Play as this character
     } else {
       gg.phase = 'lobby'; gg.level = 0; ggHud();
+      applyMap('lobby'); teleportMe(SPAWN_X, 0, false);   // waiting: you are in the white box
       setBig('Waiting for another player...\nHold H to go back to the menu');
       NET.send({ t: 'ready', ex: extremeVote ? 1 : 0, mp: mapVote ? 1 : 0 });   // I clicked Play (and whether I want EXTREME / the Colosseum)
     }
