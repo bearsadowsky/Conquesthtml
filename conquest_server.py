@@ -746,7 +746,7 @@ class Game:
             best, best_d = (0.0, 0.0), -1.0
             for _ in range(16):
                 ang = random.uniform(0, math.tau)
-                r = math.sqrt(random.uniform(0, 1)) * (ARENA_RADIUS - 8.0)
+                r = math.sqrt(random.uniform(0, 1)) * (ARENA_RADIUS - 3.0)
                 nx, nz = math.cos(ang) * r, math.sin(ang) * r
                 if any(math.hypot(nx - px, nz - pz) < 3.6 for px, pz in ARENA_PILLARS):
                     continue
