@@ -1573,7 +1573,7 @@ function spiderStrikePose(t) {
   if (t < 0.46) { const u = (t - 0.26) / 0.20; return [mix(-90, gru, u), mix(-4, grf, u), glu, glf, mix(26, 0, u), mix(0.5, 0, u), mix(24, 14, u)]; }
   return null;
 }
-const sprinting = () => (keys.ShiftLeft || keys.ShiftRight) && !(me && (me.weapon === 'pistol' || me.weapon === 'straw' || me.weapon === 'repulsor'));   // no sprinting while holding Wick's pistol or Kool-Aid Man's straw
+const sprinting = () => (keys.ShiftLeft || keys.ShiftRight) && !(me && me.nosprint_t > 0) && !(me && (me.weapon === 'pistol' || me.weapon === 'straw' || me.weapon === 'repulsor'));   // no sprinting while holding Wick's pistol or Kool-Aid Man's straw
 
 function animateSponge(o, moving, dt) {
   if (moving && o.grounded) {
@@ -2168,8 +2168,20 @@ function respawnPlayer() {
   if (o.uni) endUnibeam(o);
   o.fp_left = 0;
   o.web_t = 0;
-  const sa = Math.random() * Math.PI * 2, sr = ARENA ? 6 + Math.sqrt(Math.random()) * (ARENA_R * 0.6) : Math.sqrt(Math.random()) * 10;     // respawn anywhere within 10 tiles of the spawn point (Colosseum: anywhere on the sand)
-  o.x = (ARENA ? 0 : SPAWN_X) + Math.cos(sa) * sr; o.z = Math.sin(sa) * sr; o.y = height(o.x, o.z); o.vy = 0;
+  if (ARENA) {                                             // Colosseum: anywhere on the sand, away from the other players, never inside a pillar
+    let best = [0, 0], bd = -1;
+    for (let i = 0; i < 14; i++) {
+      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * (ARENA_R - 3), x = Math.cos(a) * r, z = Math.sin(a) * r;
+      if (arenaLumps.some(l => Math.hypot(x - l[0], z - l[2]) < l[3] + 2.2)) continue;
+      let d = 99; for (const rm of remotes.values()) if (!rm.ghost) d = Math.min(d, Math.hypot(x - rm.x, z - rm.z));
+      if (d > bd) { bd = d; best = [x, z]; }
+    }
+    o.x = best[0]; o.z = best[1];
+  } else {
+    const sa = Math.random() * Math.PI * 2, sr = Math.sqrt(Math.random()) * 10;     // respawn anywhere within 10 tiles of the spawn point
+    o.x = SPAWN_X + Math.cos(sa) * sr; o.z = Math.sin(sa) * sr;
+  }
+  o.y = height(o.x, o.z); o.vy = 0;
   o.camPos.set(o.x, o.y + 1.6, o.z);
   if (o.kind === 'spiderman') { o.spin.ry = 0; o.body.rx = 0; }
   if (o.kind === 'potato') { if (o.rkt) o.rkt.cancelled = true; o.rkt = null; o.rk_cd = 0; o.left_arm.visible = true; potatoRollReset(o); }   // the arm is back on when he respawns; a roll in progress is over
@@ -4354,6 +4366,10 @@ function setWeapon(o, w, force = false) {
   if (!o.weapons.includes(w)) return;
   if (!force && (medFlipping(o) || o.wl || o.uni || o.chk)) return;
   closeWheel();
+  if (o.weapon !== w) {
+    if (w === 'pistol' || w === 'straw') o.draw_t = 3.0;                                  // Wick's pistol / Kool-Aid Man's straw: 3 s before you can use it after swapping to it
+    if (o.weapon === 'pistol' || o.weapon === 'straw') o.nosprint_t = 3.0;                // ...and swapping off them (jab / headbutt / whistle / butt slam): no sprinting for 3 s
+  }
   o.weapon = w; o.punch_t = null; o.hud_label = '';
   if (o.kind === 'jack') { o.rig.sword.visible = w === 'sword'; o.rig.compass.visible = w === 'compass'; o.rig.medallion.visible = w === 'medallion'; }
   else if (o.kind === 'wick') { o.pistol.root.visible = w === 'pistol'; o.whistle_prop.visible = w === 'whistle'; }
@@ -4440,7 +4456,7 @@ function useWeapon(o) {
   const w = o.weapon;
   if (w === 'headbutt' || w === 'kick') { if (o.punch_t === null && !o.slam) { o.punch_t = 0; o.punch_hit = false; } }
   else if (w === 'slam') { if (o.grounded && !o.slam && o.slam_cd <= 0 && o.punch_t === null) { o.vy = 10.5; o.grounded = false; o.slam = { stage: 'air', t: 0 }; o.slam_cd = SLAM_COOLDOWN; } }
-  else if (w === 'straw') { if (o.straw_cd <= 0 && !o.burst && !o.slam && o.punch_t === null) { o.burst = { left: 3, t: 0 }; o.straw_cd = STRAW_COOLDOWN; } }
+  else if (w === 'straw') { if (o.straw_cd <= 0 && !(o.draw_t > 0) && !o.burst && !o.slam && o.punch_t === null) { o.burst = { left: 3, t: 0 }; o.straw_cd = STRAW_COOLDOWN; } }
   else if (w === 'fist' || w === 'sword' || w === 'hook' || w === 'uppercut') { if (o.punch_t === null) { o.punch_t = 0; o.punch_hit = false; } }
   else if (w === 'choke') { if (!o.chk && o.punch_t === null && o.eat_t === null && o.pwr && o.pwr.t >= HP.shake + HP.grow * 0.5 && o.pwr.t < HP.shake + HP.grow + HP.hold) o.chk = { phase: 'reach', t: 0, tested: false, v: null, last: [0, 0, 0, 0] }; }   // Homer: reach down and try to grab someone
   else if (w === 'gdonut') { if (o.eat_t === null && o.punch_t === null && !o.pwr && o.gd_cd <= 0) { o.eat_t = 0; o.eat_bite = 0; o.eat_fx = 0; o.giant.segs.forEach(sg => sg.visible = true); o.giant.halos.forEach(h => h.visible = true); } }   // Homer: pull out the giant donut and eat it (nothing happens)
@@ -4527,7 +4543,7 @@ function startWebLaunch(o) {      // press: a thread from each hand into the gro
   if (NET) NET.send({ t: 'fx', k: 'wlstart', p: pts.map(r2) });
 }
 function firePistol(o) {
-  if (o.reload_t !== null || o.pistol_cd > 0) return;
+  if (o.reload_t !== null || o.pistol_cd > 0 || o.draw_t > 0) return;
   if (o.ammo <= 0) { o.reload_t = 0; return; }
   o.ammo--; o.pistol_cd = PISTOL_RATE; o.pistol_recoil = 1.0;
   const origin = camAuthorPos.clone();
@@ -4857,7 +4873,7 @@ function updateWeapons(o, dt) {
     }
     if (o.weapon === 'straw') { if (mouseHeld && !o.burst && o.straw_cd <= 0) useWeapon(o); poseStraw(o.straw, o.pitch); }   // hold click = burst after burst
     if (o.weapon === 'slam') setWeaponText('Butt Slam   ' + (o.slam_cd <= 0 ? 'Ready' : o.slam_cd.toFixed(1) + 's'));
-    else if (o.weapon === 'straw') setWeaponText('Pink Straw   ' + (o.straw_cd <= 0 ? 'Ready (3-shot burst)' : o.straw_cd.toFixed(1) + 's'));
+    else if (o.weapon === 'straw') setWeaponText('Pink Straw   ' + (o.draw_t > 0 ? 'Drawing ' + o.draw_t.toFixed(1) + 's' : o.straw_cd <= 0 ? 'Ready (3-shot burst)' : o.straw_cd.toFixed(1) + 's'));
     else setWeaponText('Headbutt');
   }
 
@@ -4903,12 +4919,14 @@ function updatePistol(o, dt) {
   else if (T < 0.22) { pr.mag.visible = true; pr.mag.position.y = -0.24 - (T / 0.22) * 0.55; }
   else if (T < 0.55) pr.mag.visible = false;
   else { pr.mag.visible = true; pr.mag.position.y = -0.79 + Math.min(1, (T - 0.55) / 0.25) * 0.55; }
-  setWeaponText(o.reload_t !== null ? 'Pistol   Reloading' : `Pistol   ${o.ammo}/${PISTOL_MAG}`);
+  setWeaponText(o.draw_t > 0 ? `Pistol   Drawing ${o.draw_t.toFixed(1)}s` : o.reload_t !== null ? 'Pistol   Reloading' : `Pistol   ${o.ammo}/${PISTOL_MAG}`);
 }
 
 /* ---- movement / main player update ---- */
 let hHold = 0, leaving = false;
 function updatePlayer(o, dt) {
+  if (o.draw_t > 0) o.draw_t = Math.max(0, o.draw_t - dt);               // swap-to-pistol / straw delay
+  if (o.nosprint_t > 0) o.nosprint_t = Math.max(0, o.nosprint_t - dt);   // swap-off-pistol / straw sprint lock
   updateUniSens(o, dt);
   if (gauntlet.open && (o.kind !== 'thanos' || o.weapon !== 'gauntlet' || o.alive === false)) closeWheel();
   gauntletTick(o, dt);
