@@ -10,9 +10,11 @@ kind) can be any character and switch whenever they like ('fkind'). Free players
 free players, never respawn into the ladder, and have their own kills/deaths table (message 'fp').
 Homer Simpson is on the gun game ladder, right before Spider-Man; Mr. Potato Head is on it too, right before Vader (Vader is second to last, Thanos is last). His giant form has 5x health, which the
 server tracks (message flag 'bg' in the state message), and his choke is relayed ('choke' / 'choked' / 'chokejump').
-Gun game and free play share the server, but nothing else. MAPS: every gun game player can vote for the Colosseum on the home
-page (message 'ready' carries 'ar'); the majority decides when the countdown ends (the 'gg' message carries 'av' votes and 'ar' = this match is in the
-Colosseum). Free play is ALWAYS on the plains, the default map.
+Gun game and free play share the server and the map, but nothing else.
+MAPS: when a gun game match starts, the players' MAP votes decide where it is played: the Plains (the big normal map) or
+the Colosseum (a much smaller round arena). A strict majority of Colosseum votes picks it; a tie stays on the Plains.
+Free play is always on the Plains. The chosen map is sent to the clients in the 'gg' message ('mp'); the lobby and
+countdown are always on the Plains.
 The server is authoritative for player HP, kills/deaths and the 8 target dummies.
 Clients send their position ~20x/sec and report hits; the server applies
 the damage and broadcasts the results.
@@ -62,8 +64,9 @@ COUNTDOWN = 10                # seconds between the 2nd player clicking Play and
 WIN_KICK_DELAY = 12           # seconds the winner screen shows (time to vote for a rematch) before everyone who didn't is sent to the menu
 SPAWN_RADIUS = 10.0           # after a kill you reappear within this many tiles of the spawn point
 SPAWN_MIN = 0.0
+ARENA_RADIUS = 40.0           # the Colosseum's floor radius (the client's ARENA_R)
+ARENA_PILLARS = [(math.cos((k + 0.5) / 6 * math.tau) * 17.0, math.sin((k + 0.5) / 6 * math.tau) * 17.0) for k in range(6)]   # its six stone pillars (nobody respawns inside one)
 MAP_LIMIT = 280.0
-ARENA_SPAWN_R = 22.0          # colosseum matches: respawns land on the sand within this radius of the centre (the wall is at 32)
 # what the victim's name is followed by when someone dies, by the cause the attacker's client reports
 DEATH_TEXT = {
     'burger': 'was a burger', 'bubble': 'popped', 'sword': 'was chopped', 'ship': 'went overboard',
@@ -104,7 +107,7 @@ class Player:
         self.fkills = 0           # free play tally (kept apart from the gun game's)
         self.fdeaths = 0
         self.level = 0            # index into CHARACTERS (the gun game ladder)
-        self.vote_arena = False    # voted for the Colosseum on the home page (the majority of the players in a match decides; free play is always the plains)
+        self.vote_colosseum = False  # ticked the MAP switch (Colosseum) when they clicked Play
         self.vote_extreme = False  # ticked the EXTREME switch when they clicked Play (the majority of the players in a match decides)
         self.stale = {}           # cause -> time until which kills by that cause no longer level you up (the old character's leftover shockwave etc.)
         self.kills = 0
@@ -193,7 +196,7 @@ class Game:
         self.phase = 'lobby'      # lobby -> countdown -> playing -> ended -> lobby
         self.cd_left = 0
         self.cd_task = None
-        self.arena = False        # this match is in the Colosseum (decided by majority vote when the countdown ends; otherwise the plains)
+        self.arena = 'plains'     # the map of this match: 'plains' or 'colosseum' (decided by majority vote when the countdown ends)
         self.extreme = False      # this match is EXTREME: dying as Thanos sends you back to SpongeBob (decided by majority vote when the countdown ends)
 
     # ---------------------------------------------------------- sending
@@ -315,7 +318,7 @@ class Game:
             except (KeyError, TypeError, ValueError):
                 pass
         elif t == 'ready':
-            await self.set_ready(player, bool(m.get('ex')), bool(m.get('ar')))
+            await self.set_ready(player, bool(m.get('ex')), bool(m.get('mp')))
         elif t == 'rematch':
             await self.set_rematch(player, bool(m.get('on', 1)))
         elif t == 'free':
@@ -655,9 +658,9 @@ class Game:
         await self.send_to(act, {'t': 'gg', 'phase': self.phase, 'left': self.cd_left,
                                  'ready': len(act), 'lv': {str(p.id): p.level for p in act},
                                  'xv': sum(1 for p in act if p.vote_extreme), 'ex': 1 if self.extreme else 0,
-                                 'av': sum(1 for p in act if p.vote_arena), 'ar': 1 if self.arena else 0})
+                                 'mv': sum(1 for p in act if p.vote_colosseum), 'mp': self.arena})
 
-    async def set_ready(self, player, extreme=False, arena=False):
+    async def set_ready(self, player, extreme=False, colosseum=False):
         if player.ready or player.free:
             return
         if self.phase == 'ended':                 # a game just finished: wait for the reset
@@ -665,7 +668,7 @@ class Game:
             return
         player.ready = True
         player.vote_extreme = extreme
-        player.vote_arena = arena
+        player.vote_colosseum = colosseum
         player.mk = player.md = 0
         player.refill()
         player.level = 0
@@ -724,10 +727,10 @@ class Game:
         self.cd_left = 0
         votes = sum(1 for p in self.active() if p.vote_extreme)
         self.extreme = votes * 2 > len(self.active())      # a strict majority wants EXTREME (a tie stays normal)
-        votes_a = sum(1 for p in self.active() if p.vote_arena)
-        self.arena = votes_a * 2 > len(self.active())      # a strict majority wants the Colosseum (a tie stays on the plains)
-        print(f'Colosseum votes: {votes_a}/{len(self.active())} -> {"COLOSSEUM" if self.arena else "plains"}')
         print(f'Extreme votes: {votes}/{len(self.active())} -> {"EXTREME" if self.extreme else "normal"}')
+        cvotes = sum(1 for p in self.active() if p.vote_colosseum)
+        self.arena = 'colosseum' if cvotes * 2 > len(self.active()) else 'plains'   # a strict majority wants the Colosseum (a tie stays on the Plains)
+        print(f'Colosseum votes: {cvotes}/{len(self.active())} -> {self.arena}')
         for p in self.active():
             p.level = 0
             p.kind = CHARACTERS[0]
@@ -739,15 +742,19 @@ class Game:
     def random_spawn(self, player):
         x, z = (player.id - 3) * 2.0, 0.0           # the player's spawn point (same as the client's SPAWN_X, 0)
         others = [p for p in self.active() if p is not player]
-        best = (x, z)
-        if self.arena:                              # Colosseum: anywhere on the sand, away from the others
+        if self.arena == 'colosseum':               # the Colosseum: anywhere on the sand, as far from everyone else as a few tries allow, never inside a pillar
+            best, best_d = (0.0, 0.0), -1.0
             for _ in range(16):
                 ang = random.uniform(0, math.tau)
-                r = ARENA_SPAWN_R * math.sqrt(random.uniform(0, 1))
-                best = (math.cos(ang) * r, math.sin(ang) * r)
-                if all(math.hypot(best[0] - o.state[0], best[1] - o.state[2]) > 5 for o in others):
-                    break
+                r = math.sqrt(random.uniform(0, 1)) * (ARENA_RADIUS - 8.0)
+                nx, nz = math.cos(ang) * r, math.sin(ang) * r
+                if any(math.hypot(nx - px, nz - pz) < 3.6 for px, pz in ARENA_PILLARS):
+                    continue
+                d = min((math.hypot(nx - o.state[0], nz - o.state[2]) for o in others), default=99.0)
+                if d > best_d:
+                    best, best_d = (nx, nz), d
             return round(best[0], 2), round(best[1], 2)
+        best = (x, z)
         for _ in range(12):
             ang = random.uniform(0, math.tau)
             r = math.sqrt(random.uniform(SPAWN_MIN ** 2, SPAWN_RADIUS ** 2))   # even spread over the circle
@@ -799,7 +806,7 @@ class Game:
         await self.reset_to_lobby(rematch=True)
 
     async def reset_to_lobby(self, rematch=False):
-        stay = [(p, p.vote_extreme, p.vote_arena) for p in self.active() if rematch and p.rematch]   # voted for a rematch: they stay (with the same Extreme / map votes)
+        stay = [(p, p.vote_extreme, p.vote_colosseum) for p in self.active() if rematch and p.rematch]   # voted for a rematch: they stay (with the same Extreme / map votes)
         targets = [p for p in self.active() if not any(p is q for q, _, _ in stay)]
         for p in self.players.values():
             if p.free:
@@ -807,7 +814,7 @@ class Game:
             p.ready = False
             p.rematch = False
             p.vote_extreme = False
-            p.vote_arena = False
+            p.vote_colosseum = False
             p.level = 0
             p.kind = 'spongebob'
             p.refill()
@@ -816,12 +823,12 @@ class Game:
         self.phase = 'lobby'
         self.cd_left = 0
         self.extreme = False
-        self.arena = False
+        self.arena = 'plains'                     # the lobby is always on the plains
         await self.send_to(targets, {'t': 'kick'})
         if stay:
             await self.send_to([p for p, _, _ in stay], {'t': 'rematch'})
-            for p, ex, ar in stay:
-                await self.set_ready(p, ex, ar)       # the first one waits in the lobby, the second starts the countdown
+            for p, ex, mp in stay:
+                await self.set_ready(p, ex, mp)       # the first one waits in the lobby, the second starts the countdown
 
     # ---------------------------------------------------------- snapshots
     async def snapshot_loop(self):
@@ -839,7 +846,8 @@ class Game:
                 if not targets:
                     continue
                 # your own room, plus the see-through ghosts of whoever is in the menu
-                snap = {str(pid): d for pid, (r, d) in data.items() if r in (room, None)}
+                ghosts = not (room == 'gun' and self.arena == 'colosseum' and self.phase in ('playing', 'ended'))   # (menu ghosts stand on the plains: don't show them inside the Colosseum)
+                snap = {str(pid): d for pid, (r, d) in data.items() if r == room or (r is None and ghosts)}
                 await self.send_to(targets, {'t': 'snap', 'p': snap})
 
 
