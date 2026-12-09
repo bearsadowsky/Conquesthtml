@@ -511,6 +511,22 @@ for (let i = 0; i < 60; i++) {
 const arenaGroup = new THREE.Group(); arenaGroup.visible = false; world.add(arenaGroup);
 const arenaLumps = [];                                   // the pillars are solid, like bushes (same collider format)
 const PILLAR_R = 17, PILLAR_COUNT = 6;
+function pillarAt(p, pad = 0) {                           // Colosseum only: is this point inside one of the stone pillars? (shots, throws and beams stop there)
+  if (!ARENA) return false;
+  for (const l of arenaLumps) if (p.y < 7.7 && Math.hypot(p.x - l[0], p.z - l[2]) < l[3] + pad) return true;
+  return false;
+}
+function pillarRay(from, dir, len, pad = 0) {             // the first distance along a ray (0..len) that is inside a pillar, or -1
+  if (!ARENA) return -1;
+  const q = new V3();
+  for (let t = 0; t < len + 0.5; t += 0.5) { const d = Math.min(t, len); q.copy(from).addScaledVector(dir, d); if (pillarAt(q, pad)) return d; if (d >= len) break; }
+  return -1;
+}
+function pillarSeg(a, b) {                                // is any point on the segment a -> b inside a pillar?
+  if (!ARENA) return false;
+  const d = b.clone().sub(a), len = d.length();
+  return len < 1e-6 ? pillarAt(a) : pillarRay(a, d.divideScalar(len), len) >= 0;
+}
 {
   const arng = mulberry32(4242), tmpM = new THREE.Matrix4(), tmpQ = new THREE.Quaternion(), tmpP = new V3(), tmpS = new V3(), tmpE = new THREE.Euler(), tmpC = new THREE.Color();
   const flatMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
@@ -1938,7 +1954,7 @@ class SprayBubble {
     this.m.position.addScaledVector(this.vel, dt);
     this.m.scale.setScalar(0.25 + (this.max - 0.25) * Math.min(1, this.t / 0.2));
     const p = this.m.position;
-    if (this.t > SPRAY_LIFE || p.y < height(p.x, p.z) + 0.1) { new ExplosionFx(p.clone(), 0.6, rgb(255, 170, 215), false); return false; }
+    if (this.t > SPRAY_LIFE || p.y < height(p.x, p.z) + 0.1 || pillarAt(p)) { new ExplosionFx(p.clone(), 0.6, rgb(255, 170, 215), false); return false; }
     if (!this.visual) for (const v of allVictims()) {
       if (v === this.owner || !v.alive) continue;
       if (hitDist(v, p) < this.m.scale.x / 2 + 0.75) {
@@ -1987,7 +2003,7 @@ class StrawShot {         // a red Kool-Aid pellet: flies straight until it has 
           return false;
         }
       }
-      if (p.y <= height(p.x, p.z) + 0.05) { new ExplosionFx(p.clone(), 0.35, rgb(235, 60, 70), false); return false; }
+      if (p.y <= height(p.x, p.z) + 0.05 || pillarAt(p)) { new ExplosionFx(p.clone(), 0.35, rgb(235, 60, 70), false); return false; }
     }
     return this.t < 6 && p.y > -30;
   }
@@ -2028,7 +2044,7 @@ class RepulsorBolt {       // a streak of white-blue light that crosses its whol
     }
     for (let t = 0.5; t < stop; t += 1.0) {            // the ground stops it
       const q = from.clone().addScaledVector(this.dir, t);
-      if (q.y < height(q.x, q.z)) { stop = t; victim = null; this.p.copy(q); this.burst(q); this.dist = REPULSOR_RANGE; this.done = true; break; }
+      if (q.y < height(q.x, q.z) || pillarAt(q)) { stop = t; victim = null; this.p.copy(q); this.burst(q); this.dist = REPULSOR_RANGE; this.done = true; break; }
     }
     if (this.done) return false;
     this.p.copy(from).addScaledVector(this.dir, stop); this.dist += stop;
@@ -2050,11 +2066,11 @@ class WebShot {
     this.line = new THREE.Mesh(GEO_B, getMat(rgb(235, 238, 250))); world.add(this.line); effects.add(this);
   }
   update(dt) {
-    this.t += dt; const p = this.m.position; p.addScaledVector(this.vel, dt);
+    this.t += dt; const p = this.m.position, prevP = p.clone(); p.addScaledVector(this.vel, dt);
     this.line.position.copy(this.origin).add(p).multiplyScalar(0.5);
     this.line.scale.set(0.035, 0.035, Math.max(0.05, this.origin.distanceTo(p)));
     orientZ(this.line, p.clone().sub(this.origin));
-    if (p.y <= height(p.x, p.z) + 0.1 || this.t > WEB_RANGE / WEB_SPEED || Math.abs(p.x) > LIM + 5 || Math.abs(p.z) > LIM + 5) {
+    if (p.y <= height(p.x, p.z) + 0.1 || pillarSeg(prevP, p) || this.t > WEB_RANGE / WEB_SPEED || Math.abs(p.x) > LIM + 5 || Math.abs(p.z) > LIM + 5) {
       new WebSplat(new V3(p.x, Math.max(p.y, height(p.x, p.z)), p.z)); return false;
     }
     if (!this.visual) for (const v of allVictims()) {      // the web sticks to whoever it hits and electrifies them
@@ -2608,6 +2624,7 @@ class UniBeam {
     for (let d = 1; d < UNI_LENGTH; d += d < 80 ? 0.7 : 2.5) {           // stops where it meets the ground
       const q = origin.clone().addScaledVector(dir, d);
       if (q.y < height(q.x, q.z)) { len = d; ground = q; ground.y = height(q.x, q.z); break; }
+      if (pillarAt(q)) { len = d; ground = q; break; }
     }
     this.origin = origin; this.dir = dir; this.len = len; this.ground = ground;
   }
@@ -2701,6 +2718,7 @@ class GhostShip {
       new Puff(new V3(p.x, p.y + 0.3, p.z).addScaledVector(this.side, s * 1.1).addScaledVector(this.dir, -uni(0, 2)));
     }
     if (this.dist >= SHIP_RANGE || Math.abs(p.x) > 288 || Math.abs(p.z) > 288) return false;
+    if (pillarAt(p, 1.2)) { new ExplosionFx(new V3(p.x, p.y + 1, p.z), 1.4, rgb(150, 225, 255), false); return false; }   // the ship runs into a pillar
     if (this.visual) return true;                                          // (hits count from the very first frame: it used to skip the first 0.25s, flying past anyone close)
     for (const v of allVictims()) {          // shoves everything it touches off to the side
       if (v === this.owner || !v.alive || this.hit.has(v)) continue;
@@ -2984,13 +3002,15 @@ function updateHomerChoke(o, dt) {
 function homerShowDonut(o) { if (o.donut_props) for (const h of ['R', 'L']) o.donut_props[h].visible = o.weapon === 'donut' && o.dn[h].ready; }   // a donut in each hand: one for each throw
 const homerReady = o => (o.dn.R.ready ? 1 : 0) + (o.dn.L.ready ? 1 : 0);
 class Donut {
-  constructor(pos, dir, owner, hand) {
-    this.hand = hand; this.owner = owner; this.dir = dir.clone(); this.vel = dir.clone(); this.phase = 'out'; this.dist = 0; this.t = 0; this.tb = 0; this.hit = new Set(); this.puff = 0; this.cancelled = false;
+  constructor(pos, dir, owner, hand, remote = false) {
+    this.remote = remote; this.hand = hand; this.owner = owner; this.dir = dir.clone(); this.vel = dir.clone(); this.phase = 'out'; this.dist = 0; this.t = 0; this.tb = 0; this.hit = new Set(); this.puff = 0; this.cancelled = false;
     this.root = G(world, [pos.x, pos.y, pos.z]); this.spin = G(this.root); this.spin.rz = 18; buildDonut(this.spin, [0, 0, 0], 1.5);
     effects.add(this);
   }
   catchIt() {
-    const o = this.owner, d = o.dn[this.hand]; d.proj = null; d.ready = true; homerShowDonut(o);   // back in that hand: that throw is ready again
+    const o = this.owner;
+    if (this.remote) { new ExplosionFx(new V3(o.x, o.y + 1.2, o.z), 0.6, rgb(255, 150, 200), false); return; }   // someone else's donut: just the puff, their own game tracks the throw
+    const d = o.dn[this.hand]; d.proj = null; d.ready = true; homerShowDonut(o);   // back in that hand: that throw is ready again
     new ExplosionFx(new V3(o.x, o.y + 1.2, o.z), 0.6, rgb(255, 150, 200), false);
   }
   update(dt) {
@@ -2999,7 +3019,8 @@ class Donut {
     this.t += dt; this.spin.ry += 900 * dt;
     if (this.phase === 'out') {
       const f = Math.min(1, this.dist / DONUT_RANGE), speed = 36 + (10 - 36) * f * f;           // slows right down at the far end, like a boomerang
-      const step = speed * dt; p.addScaledVector(this.dir, step); this.dist += step;
+      const step = speed * dt, before = p.clone(); p.addScaledVector(this.dir, step); this.dist += step;
+      if (pillarSeg(before, p) || (ARENA && Math.hypot(p.x, p.z) > ARENA_R - 0.6)) { p.copy(before); this.dist = DONUT_RANGE; }   // a pillar or the arena wall: it bounces and comes straight back
       if (this.dist >= DONUT_RANGE) { this.phase = 'back'; this.hit.clear(); new ExplosionFx(p.clone(), 0.5, rgb(255, 150, 200), false); }
     } else {
       this.tb += dt;
@@ -3009,7 +3030,7 @@ class Donut {
     }
     p.y = Math.max(p.y, height(p.x, p.z) + 0.9);
     this.puff -= dt; if (this.puff <= 0) { new Puff(p); this.puff = 0.05; }
-    for (const v of allVictims()) {                                                            // it hurts everyone it touches, once on the way out and once on the way back
+    if (!this.remote) for (const v of allVictims()) {                                          // it hurts everyone it touches, once on the way out and once on the way back (only on its owner's screen)
       if (v === o || !v.alive || this.hit.has(v)) continue;
       if (Math.hypot(p.x - v.x, p.z - v.z) < 1.2 && Math.abs(v.y + 1.0 - p.y) < 1.9) {
         this.hit.add(v);
@@ -3026,6 +3047,7 @@ function throwDonut(o) {
   const dir = new V3(d.x / h, clamp(d.y / h, -0.12, 0.2), d.z / h).normalize();               // flies level-ish along where he aims
   o.dn[hand].ready = false; homerShowDonut(o);
   o.dn[hand].proj = new Donut(start, dir, o, hand);
+  if (NET) NET.send({ t: 'fx', k: 'donut', p: [r2(start.x), r2(start.y), r2(start.z)], v: [r2(dir.x), r2(dir.y), r2(dir.z)] });   // everyone else sees it fly too
 }
 
 /* ---- Mr. Potato Head's Rocket Arm: he pops his left arm off and fires it like a rocket punch; it hits the first thing it touches (or flies out to full range), then comes home and pops back on ---- */
@@ -3538,6 +3560,7 @@ class PowerBeam {                                            // a slow beam of p
       const tt = hitRay(v, from, this.dir, 0, stop, POWER_HIT_R);
       if (tt >= 0) { stop = tt; victim = v; }
     }
+    const pt = pillarRay(from, this.dir, stop, 0.3); if (pt >= 0) { stop = pt; victim = null; }
     const to = from.clone().addScaledVector(this.dir, stop);
     this.p.copy(to); this.dist += stop;
     this.sp += dt; if (this.sp > 0.035) { this.sp = 0; new PowerSpark(to.clone().addScaledVector(this.dir, -uni(0.3, 2.6)).add(new V3(uni(-0.25, 0.25), uni(-0.25, 0.25), uni(-0.25, 0.25))), uni(0.35, 0.6), uni(0.2, 0.38)); }
@@ -3549,6 +3572,7 @@ class PowerBeam {                                            // a slow beam of p
       if (NET) NET.send({ t: 'fx', k: 'tpowx', p: [r2(at.x), r2(at.y), r2(at.z)], e: [r2(to.x), r2(to.y), r2(to.z)] });
       return false;
     }
+    if (pt >= 0) { this.end(to, false); return false; }       // a pillar stops it
     const gy = height(to.x, to.z);
     if (to.y < gy) {                                         // the ground: a black hole starts here
       const at = new V3(to.x, gy, to.z);
@@ -3984,6 +4008,7 @@ class RealityBeam {                                          // a red beam that 
       const tt = hitRay(v, from, this.dir, 0, stop, hitR);
       if (tt >= 0) { stop = tt; victim = v; }
     }
+    const pt = pillarRay(from, this.dir, stop, 0.3); if (pt >= 0) { stop = pt; victim = null; }
     const to = from.clone().addScaledVector(this.dir, stop);
     this.p.copy(to); this.dist += stop;
     this.sp += dt;
@@ -3995,6 +4020,7 @@ class RealityBeam {                                          // a red beam that 
       else if (NET) NET.send({ t: 'reality', id: victim.pid });
       return false;
     }
+    if (pt >= 0) { this.end(to, false); return false; }
     if (to.y < height(to.x, to.z)) { this.end(new V3(to.x, height(to.x, to.z), to.z), false); return false; }
     if (this.dist >= REALITY_RANGE || Math.abs(to.x) > LIM + 5 || Math.abs(to.z) > LIM + 5) { this.end(to, false); return false; }
     this.place();
@@ -4114,6 +4140,7 @@ class MindBeam {                                             // NOT a solid beam
     for (let d = 1; d < MIND_RANGE; d += 0.7) {
       const q = origin.clone().addScaledVector(dir, d);
       if (q.y < height(q.x, q.z)) { len = d; ground = q; ground.y = height(q.x, q.z); break; }
+      if (pillarAt(q)) { len = d; ground = q; break; }
     }
     this.origin = origin; this.dir = dir; this.len = len; this.ground = ground;
   }
@@ -4367,7 +4394,8 @@ function setWeapon(o, w, force = false) {
   if (!force && (medFlipping(o) || o.wl || o.uni || o.chk)) return;
   closeWheel();
   if (o.weapon !== w) {
-    if (w === 'pistol' || w === 'straw') o.draw_t = 3.0;                                  // Wick's pistol / Kool-Aid Man's straw: 3 s before you can use it after swapping to it
+    if (w === 'pistol') o.draw_t = 3.0;                                                   // Wick's pistol: 3 s before you can use it after swapping to it
+    else if (w === 'straw') o.draw_t = 1.0;                                               // Kool-Aid Man's straw: 1 s wind-up after swapping to it
     if (o.weapon === 'pistol' || o.weapon === 'straw') o.nosprint_t = 3.0;                // ...and swapping off them (jab / headbutt / whistle / butt slam): no sprinting for 3 s
   }
   o.weapon = w; o.punch_t = null; o.hud_label = '';
@@ -4427,7 +4455,7 @@ function updateCamera(o, dt) {
   let d = full;
   while (d > Player.CAM_MIN * cs) {
     const wp = camPosFor(o, d, yawCam);
-    if (wp.y >= height(wp.x, wp.z) + 0.6) break;
+    if (wp.y >= height(wp.x, wp.z) + 0.6 && !(ARENA && (Math.hypot(wp.x, wp.z) > ARENA_R - 0.8 || pillarAt(wp, 0.7)))) break;   // (in the Colosseum the camera also pulls in off the wall and the pillars)
     d -= 0.1;
   }
   d = Math.max(d, Player.CAM_MIN * cs);
@@ -4562,9 +4590,9 @@ function firePistol(o) {
     if (tt >= 0 && tt < hit) { best = v; hit = tt; }
   }
   const limit = hit;
-  for (let t = 2.0; t < limit; t += 1.0) {    // terrain blocks the shot
+  for (let t = 2.0; t < limit; t += 0.5) {    // terrain (and the Colosseum's pillars) block the shot
     const q = origin.clone().addScaledVector(d, t);
-    if (q.y < height(q.x, q.z)) { best = null; hit = t; break; }
+    if (q.y < height(q.x, q.z) || pillarAt(q)) { best = null; hit = t; break; }
   }
   const end = origin.clone().addScaledVector(d, hit), start = authorPos(o.pistol.muzzle);
   new Tracer(start, end, rgb(255, 235, 140), 0.06);
@@ -5802,6 +5830,7 @@ function handleFx(m) {                                         // another player
     else if (k === 'rhit' && r && r.rkt) r.rkt.detonate(vec(m.p));
     else if (k === 'rdir' && r && r.rkt && m.v) r.rkt.want = vec(m.v);
     else if (k === 'rwave') { new KoolShockwave(vec(m.p), null, true, ROLL_WAVE); new ExplosionFx(new V3(m.p[0], m.p[1] + 0.4, m.p[2]), 1.6, rgb(255, 190, 90), false); }
+    else if (k === 'donut' && r) new Donut(vec(m.p), vec(m.v), r, 'R', true);
     else if (k === 'webshot') { new WebShot(vec(m.p), vec(m.v), null, true); if (r) r.recoil = 1.0; }
     else if (k === 'wlstart' && r) makeAnchorWebs(r, m.p);
     else if (k === 'wlgo' && r) dropAnchorWebs(r);
