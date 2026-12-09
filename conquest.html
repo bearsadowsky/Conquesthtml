@@ -159,7 +159,7 @@
   <div class="ctr" id="sub">GUN GAME  -  GET KILLS TO CLIMB, WIN WITH A THANOS KILL</div>
   <button id="mapvote">MAP: PLAINS</button>
   <button id="extreme">EXTREME: OFF</button>
-  <div id="extremeNote">Die as Thanos and you drop to Mr. Potato Head. EXTREME: all the way back to SpongeBob. MAP: vote for the Colosseum, a much smaller arena (a tie plays on the Plains). In a public match the majority decides. Free Play is always the Plains.</div>
+  <div id="extremeNote">Die as Thanos and you drop to Mr. Potato Head. EXTREME: all the way back to SpongeBob. MAP: click to vote for the Plains, the Colosseum (a much smaller arena) or the Factory (a huge dark maze of rooms and tunnels); a map needs more than half the votes, otherwise it is the Plains. In a public match the majority decides. Free Play is always the Plains.</div>
   <div class="panel" id="left">
     <div class="ctr dim" id="lsel">SELECTED</div>
     <div class="ctr" id="hname"></div>
@@ -377,6 +377,7 @@ const wuni = (a, b) => a + (b - a) * wrng();
    ===================================================================== */
 const TERRAIN_SIZE = 600;
 let LOBBY = false;                  // true while waiting for a match: a plain white box
+let FACTORY = false;               // true while the match is on the Factory map (a big dark grey maze of rooms and tunnels with a ceiling)
 let ARENA = false;                  // true while the match is on the Colosseum map (flat floor, round wall, no plains scenery)
 let LIM = 285;                      // how far from the middle you can go on the current map (the Colosseum shrinks it)
 const ARENA_R = 40;                 // the Colosseum floor's radius
@@ -385,7 +386,7 @@ world.add(plainsGroup);
 const HILLS = Array.from({ length: 16 }, () => [wuni(-230, 230), wuni(-230, 230), wuni(2.5, 5.5), wuni(20, 40)]);
 function smoothstep(a, b, v) { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
 function height(x, z) {
-  if (ARENA || LOBBY) return 0;                       // the Colosseum floor and the white box are dead flat
+  if (ARENA || LOBBY || FACTORY) return 0;                       // the Colosseum floor and the white box are dead flat
   let h = 0.9 * (0.5 + 0.5 * Math.sin(x * 0.045 + 1.3) * Math.sin(z * 0.040 + 0.4));
   let cubes = 0;
   for (const [hx, hz, ha, hs] of HILLS) {
@@ -511,19 +512,20 @@ for (let i = 0; i < 60; i++) {
 const arenaGroup = new THREE.Group(); arenaGroup.visible = false; world.add(arenaGroup);
 const arenaLumps = [];                                   // the pillars are solid, like bushes (same collider format)
 const PILLAR_R = 17, PILLAR_COUNT = 6;
-function pillarAt(p, pad = 0) {                           // Colosseum only: is this point inside one of the stone pillars? (shots, throws and beams stop there)
+function pillarAt(p, pad = 0) {                           // Colosseum: is this point inside one of the stone pillars? Factory: inside a wall or the ceiling? (shots, throws and beams stop there)
+  if (FACTORY) return factoryHit(p, pad);
   if (!ARENA) return false;
   for (const l of arenaLumps) if (p.y < 7.7 && Math.hypot(p.x - l[0], p.z - l[2]) < l[3] + pad) return true;
   return false;
 }
 function pillarRay(from, dir, len, pad = 0) {             // the first distance along a ray (0..len) that is inside a pillar, or -1
-  if (!ARENA) return -1;
+  if (!ARENA && !FACTORY) return -1;
   const q = new V3();
   for (let t = 0; t < len + 0.5; t += 0.5) { const d = Math.min(t, len); q.copy(from).addScaledVector(dir, d); if (pillarAt(q, pad)) return d; if (d >= len) break; }
   return -1;
 }
-function pillarSeg(a, b) {                                // is any point on the segment a -> b inside a pillar?
-  if (!ARENA) return false;
+function pillarSeg(a, b) {                                // is any point on the segment a -> b inside a pillar (or Factory wall)?
+  if (!ARENA && !FACTORY) return false;
   const d = b.clone().sub(a), len = d.length();
   return len < 1e-6 ? pillarAt(a) : pillarRay(a, d.divideScalar(len), len) >= 0;
 }
@@ -616,20 +618,121 @@ const lobbyGroup = new THREE.Group(); lobbyGroup.visible = false; world.add(lobb
   slab([B, H / 2, 0], [T, H, BOX_HALF * 2 + T * 2], rgb(250, 250, 252)); slab([-B, H / 2, 0], [T, H, BOX_HALF * 2 + T * 2], rgb(250, 250, 252));
   slab([0, H / 2, B], [BOX_HALF * 2 + T * 2, H, T], rgb(246, 246, 250)); slab([0, H / 2, -B], [BOX_HALF * 2 + T * 2, H, T], rgb(246, 246, 250));
 }
+/* =====================================================================
+   THE FACTORY: a huge, dark grey box of a map. One big central room, long halls out to rooms on every side, and lots of smaller
+   rooms and tunnels branching off them (a bit like the Among Us ship). Walls are grid blocks; there is a ceiling. No decoration yet.
+   ===================================================================== */
+const FACT_C = 3, FACT_N = 80, FACT_H = 14, FACT_HALF = FACT_C * FACT_N / 2;       // 80 x 80 cells of 3 units: 240 across
+const factorySolid = new Uint8Array(FACT_N * FACT_N).fill(1);                       // 1 = wall block, 0 = open floor
+const FACT_SPAWNS = [];                                                             // [x, z] spawn spots: the middle of the rooms
+const factoryGroup = new THREE.Group(); factoryGroup.visible = false; world.add(factoryGroup);
+{
+  const N = FACT_N, C = FACT_C;
+  const images = r => {                                      // every mirror / turn of a rectangle [x0, z0, x1, z1) (the map is symmetric)
+    const out = new Map();
+    for (const sw of [0, 1]) {
+      const [x0, z0, x1, z1] = sw ? [r[1], r[0], r[3], r[2]] : r;
+      for (const mx of [0, 1]) for (const mz of [0, 1]) {
+        const q = [mx ? N - x1 : x0, mz ? N - z1 : z0, mx ? N - x0 : x0 + (x1 - x0), mz ? N - z0 : z0 + (z1 - z0)];
+        out.set(q.join(','), q);
+      }
+    }
+    return [...out.values()];
+  };
+  const fill = (r, v) => { for (let z = r[1]; z < r[3]; z++) for (let x = r[0]; x < r[2]; x++) factorySolid[z * N + x] = v; };
+  const OPEN = [
+    [28, 28, 52, 52],                                        // the big central room
+    [38, 14, 42, 28],                                        // the main halls out of it...
+    [30, 4, 50, 14],                                         // ...to a room at the end of each
+    [6, 6, 20, 20],                                          // a big room in every corner
+    [20, 9, 30, 12], [9, 20, 12, 30],                        // tunnels from each corner room to the end rooms either side of it
+    [24, 16, 34, 26], [34, 19, 38, 22],                      // side rooms off the halls, with a short tunnel into the hall
+    [29, 26, 32, 28],                                        // a tunnel from each side room into the central room
+    [20, 16, 24, 19],                                        // and one from each side room out to the corner room
+  ];
+  for (const r of OPEN) for (const q of images(r)) fill(q, 0);
+  for (const r of [[33, 33, 37, 37], [39, 39, 41, 41]]) for (const q of images(r)) fill(q, 1);   // tables / blocks in the central room for cover
+  const spots = [[[6, 6, 20, 20]], [[30, 4, 50, 14]], [[24, 16, 34, 26]], [[29, 39, 31, 41]]];  // corners first, then end rooms, side rooms, the middle
+  for (const grp of spots) for (const r of grp) for (const q of images(r)) {
+    const x = ((q[0] + q[2]) / 2 - N / 2) * C, z = ((q[1] + q[3]) / 2 - N / 2) * C;
+    if (!FACT_SPAWNS.some(s => s[0] === x && s[1] === z)) FACT_SPAWNS.push([x, z]);
+  }
+}
+function factIsSolid(ix, iz) { return ix < 0 || iz < 0 || ix >= FACT_N || iz >= FACT_N || factorySolid[iz * FACT_N + ix] === 1; }
+const factCell = v => Math.floor(v / FACT_C + FACT_N / 2);
+function factoryHit(p, pad = 0) {                            // is this point inside a wall block or the ceiling? (pad: also if it is that close to one)
+  if (p.y > FACT_H - 0.2 - pad) return true;
+  const ix = factCell(p.x), iz = factCell(p.z);
+  if (factIsSolid(ix, iz)) return true;
+  if (pad <= 0) return false;
+  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+    if (!factIsSolid(ix + dx, iz + dz)) continue;
+    const x0 = (ix + dx - FACT_N / 2) * FACT_C, z0 = (iz + dz - FACT_N / 2) * FACT_C;
+    if (Math.hypot(p.x - clamp(p.x, x0, x0 + FACT_C), p.z - clamp(p.z, z0, z0 + FACT_C)) < pad) return true;
+  }
+  return false;
+}
+function factoryPush(o, r) {                                 // shove a walking body (a circle of radius r) out of the wall blocks
+  for (let pass = 0; pass < 2; pass++) {
+    const ix = factCell(o.x), iz = factCell(o.z);
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      if (!factIsSolid(ix + dx, iz + dz)) continue;
+      const x0 = (ix + dx - FACT_N / 2) * FACT_C, z0 = (iz + dz - FACT_N / 2) * FACT_C, x1 = x0 + FACT_C, z1 = z0 + FACT_C;
+      const qx = clamp(o.x, x0, x1), qz = clamp(o.z, z0, z1), ex = o.x - qx, ez = o.z - qz, d = Math.hypot(ex, ez);
+      if (d >= r) continue;
+      if (d > 1e-6) { o.x += ex / d * (r - d); o.z += ez / d * (r - d); }
+      else {                                                 // right inside a block: out through the nearest face
+        const m = Math.min(o.x - x0, x1 - o.x, o.z - z0, z1 - o.z);
+        if (m === o.x - x0) o.x = x0 - r; else if (m === x1 - o.x) o.x = x1 + r; else if (m === o.z - z0) o.z = z0 - r; else o.z = z1 + r;
+      }
+    }
+  }
+}
+{
+  const N = FACT_N, C = FACT_C, tmpM = new THREE.Matrix4(), tmpC = new THREE.Color(), arng = mulberry32(777);
+  const geo = new THREE.BoxGeometry(1, 1, 1), pos = geo.attributes.position, nor = geo.attributes.normal, cols = new Float32Array(pos.count * 3);
+  for (let i = 0; i < pos.count; i++) {                      // the materials are unlit, so the shading is painted on: darker toward the floor, sides a touch darker than fronts
+    let s = Math.abs(nor.getX(i)) > 0.5 ? 0.74 : 1;
+    s *= 0.5 + 0.5 * (pos.getY(i) + 0.5);
+    cols[i * 3] = cols[i * 3 + 1] = cols[i * 3 + 2] = s;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  const wall = [];
+  for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
+    if (!factIsSolid(x, z)) continue;
+    let edge = false;
+    for (let dz = -1; dz <= 1 && !edge; dz++) for (let dx = -1; dx <= 1; dx++) if (!factIsSolid(x + dx, z + dz)) { edge = true; break; }
+    if (edge) wall.push([x, z]);                             // (only blocks that touch open floor are ever seen)
+  }
+  const im = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }), wall.length);
+  wall.forEach(([x, z], i) => {
+    im.setMatrixAt(i, tmpM.makeScale(C, FACT_H, C).setPosition((x + 0.5 - N / 2) * C, FACT_H / 2, (z + 0.5 - N / 2) * C));
+    const k = 1 + (arng() - 0.5) * 0.1;
+    im.setColorAt(i, tmpC.setRGB(0.40 * k, 0.40 * k, 0.43 * k));
+  });
+  im.frustumCulled = false; factoryGroup.add(im);
+  const slab = (y, h, col) => { const m = new THREE.Mesh(GEO_B, getMat(col)); m.scale.set(N * C + 2, h, N * C + 2); m.position.set(0, y, 0); factoryGroup.add(m); };
+  slab(-0.5, 1, rgb(52, 52, 58));                            // floor
+  slab(FACT_H + 0.5, 1, rgb(26, 26, 30));                    // ceiling
+}
 const plainsLumps = bushLumps.slice();                    // (the bushes, kept so the plains can come back)
 let currentMap = 'plains';
 function applyMap(name) {                                 // 'plains' or 'colosseum': swap the scenery, the floor, the walls and the boundary
-  if (name !== 'colosseum' && name !== 'lobby') name = 'plains';
+  if (name !== 'colosseum' && name !== 'lobby' && name !== 'factory') name = 'plains';
   if (name === currentMap) return;
-  currentMap = name; ARENA = name === 'colosseum'; LOBBY = name === 'lobby';
-  plainsGroup.visible = name === 'plains'; arenaGroup.visible = ARENA; lobbyGroup.visible = LOBBY;
-  sunRig.visible = !LOBBY;                                // (the sun is drawn over everything, so it must not show through the box's walls)
-  LIM = ARENA ? ARENA_R : LOBBY ? BOX_HALF - 1.5 : 285;
-  bushLumps.length = 0; bushLumps.push(...(ARENA ? arenaLumps : LOBBY ? [] : plainsLumps));
+  currentMap = name; ARENA = name === 'colosseum'; LOBBY = name === 'lobby'; FACTORY = name === 'factory';
+  plainsGroup.visible = name === 'plains'; arenaGroup.visible = ARENA; lobbyGroup.visible = LOBBY; factoryGroup.visible = FACTORY;
+  sunRig.visible = !LOBBY && !FACTORY;                    // (the sun is drawn over everything, so it must not show through the box's walls)
+  LIM = ARENA ? ARENA_R : LOBBY ? BOX_HALF - 1.5 : FACTORY ? FACT_HALF - 1.1 : 285;
+  bushLumps.length = 0; bushLumps.push(...(ARENA ? arenaLumps : LOBBY || FACTORY ? [] : plainsLumps));
 }
 function arenaSpawn(id) {                                 // match start in the Colosseum: everybody on a ring, facing the middle
   const a = ((id - 1) % 5) / 5 * Math.PI * 2 + 0.35, r = ARENA_R * 0.7;
   return [Math.cos(a) * r, Math.sin(a) * r];
+}
+function factorySpawn(id) {                               // match start in the Factory: everybody in a different corner room (then the end rooms)
+  const s = FACT_SPAWNS[(id - 1) % FACT_SPAWNS.length];
+  return [s[0], s[1]];
 }
 function teleportMe(x, z, face = true) {
   if (!me) return;
@@ -1925,6 +2028,7 @@ class Burger {
       if (!v.alive || (v === me && this.age < 0.3)) continue;
       if (Math.hypot(p.x - v.x, p.z - v.z) < 0.9 && v.y - 0.3 < p.y && p.y < v.y + 2.7) { hit = true; direct = v; break; }
     }
+    if (!hit && FACTORY && pillarAt(p)) hit = true;            // Factory walls and ceiling
     if (!hit) for (const [cx, cy, cz, rx, ry, rz] of bushLumps)
       if (((p.x - cx) / rx) ** 2 + ((p.y - cy) / ry) ** 2 + ((p.z - cz) / rz) ** 2 < 1) { hit = true; break; }
     if (hit) {
@@ -2193,6 +2297,13 @@ function respawnPlayer() {
       if (d > bd) { bd = d; best = [x, z]; }
     }
     o.x = best[0]; o.z = best[1];
+  } else if (FACTORY) {                                    // Factory: the room that is furthest from everyone else (a bit random), never inside a wall
+    let best = FACT_SPAWNS[0], bd = -1;
+    for (const sp of FACT_SPAWNS) {
+      let d = 999; for (const rm of remotes.values()) if (!rm.ghost) d = Math.min(d, Math.hypot(sp[0] - rm.x, sp[1] - rm.z));
+      d += Math.random() * 25; if (d > bd) { bd = d; best = sp; }
+    }
+    o.x = best[0] + uni(-2, 2); o.z = best[1] + uni(-2, 2);
   } else {
     const sa = Math.random() * Math.PI * 2, sr = Math.sqrt(Math.random()) * 10;     // respawn anywhere within 10 tiles of the spawn point
     o.x = SPAWN_X + Math.cos(sa) * sr; o.z = Math.sin(sa) * sr;
@@ -3116,6 +3227,7 @@ class RocketArm {
       if (v === o || !v.alive) continue;
       if (Math.hypot(p.x - v.x, p.z - v.z) < 1.3 && Math.abs(v.y + 1.0 - p.y) < 1.9) { hit = true; direct = v; break; }
     }
+    if (!hit && FACTORY && pillarAt(p)) hit = true;            // Factory walls and ceiling
     if (!hit) for (const [cx, cy, cz, rx, ry, rz] of bushLumps)
       if (((p.x - cx) / rx) ** 2 + ((p.y - cy) / ry) ** 2 + ((p.z - cz) / rz) ** 2 < 1) { hit = true; break; }
     if (hit || this.t >= ROCKET_FUSE) { this.blast(direct); return false; }                     // ...or when the fuse runs out
@@ -4455,7 +4567,7 @@ function updateCamera(o, dt) {
   let d = full;
   while (d > Player.CAM_MIN * cs) {
     const wp = camPosFor(o, d, yawCam);
-    if (wp.y >= height(wp.x, wp.z) + 0.6 && !(ARENA && (Math.hypot(wp.x, wp.z) > ARENA_R - 0.8 || pillarAt(wp, 0.7)))) break;   // (in the Colosseum the camera also pulls in off the wall and the pillars)
+    if (wp.y >= height(wp.x, wp.z) + 0.6 && !((ARENA && Math.hypot(wp.x, wp.z) > ARENA_R - 0.8) || pillarAt(wp, 0.7))) break;   // (in the Colosseum and the Factory the camera also pulls in off the walls, pillars and ceiling)
     d -= 0.1;
   }
   d = Math.max(d, Player.CAM_MIN * cs);
@@ -5026,6 +5138,7 @@ function updatePlayer(o, dt) {
     if (o.y >= top - Player.STEP_UP) continue;
     if (d > 1e-6) { const kk = 1 / Math.sqrt(d); o.x = cx + ddx * kk; o.z = cz + ddz * kk; } else o.x += rx + pr;
   }
+  if (FACTORY) factoryPush(o, pr);                         // the Factory's walls: slide along them, never through them
   if (ARENA) {                                             // the Colosseum's round wall: slide along it, never through it
     const rr = Math.hypot(o.x, o.z), lim = ARENA_R - 1.1;
     if (rr > lim) { o.x *= lim / rr; o.z *= lim / rr; }
@@ -5050,6 +5163,7 @@ function updatePlayer(o, dt) {
     else if (o.grounded && o.y - groundY < 0.4 && o.vy <= 0) { o.y = groundY; o.vy = 0; o.grounded = true; }
     else o.grounded = false;
   }
+  if (FACTORY && o.y > FACT_H - 4) { o.y = FACT_H - 4; if (o.vy > 0) o.vy = 0; }   // (the Factory has a ceiling: nobody flies through it)
   if (o.grounded) o.djUsed = false;                        // landing refills Spider-Man's double jump
   if (o.roll) updateRoll(o, dt);
   o.root.position.set(o.x, o.y, o.z);
@@ -5089,7 +5203,7 @@ function updatePlayer(o, dt) {
   }
 
   const gy = height(o.x, o.z);
-  o.shadow.material = getMat(currentMap === 'colosseum' ? rgb(160, 134, 88) : currentMap === 'lobby' ? rgb(200, 200, 208) : rgb(38, 105, 34));   // (a shadow that matches the floor: green on grass, darker sand, grey in the white box)
+  o.shadow.material = getMat(currentMap === 'factory' ? rgb(30, 30, 34) : currentMap === 'colosseum' ? rgb(160, 134, 88) : currentMap === 'lobby' ? rgb(200, 200, 208) : rgb(38, 105, 34));   // (a shadow that matches the floor: green on grass, darker sand, grey in the white box)
   o.shadow.position.set(o.x, gy + 0.05, o.z);
   o.shadow.scale.setScalar(Math.max(0.4, 1.0 - (o.y - gy) * 0.15) * (o.kind === 'koolaid' ? 2.0 * KOOL_SCALE : 1) * (o.big || 1));
 
@@ -5178,12 +5292,12 @@ const CHAR_INFO = {
   spongebob: { name: 'SpongeBob', short: 'SPONGEBOB', initials: 'SB', tag: 'SQUAREPANTS', gear: ['Burger Gun', 'Bubble Launcher', 'Fists'], accent: '#f5d73c' },
   jack: { name: 'Jack Sparrow', short: 'SPARROW', initials: 'JS', tag: 'CAPTAIN', gear: ['Cutlass', 'Ship Compass', 'Skeleton Medallion'], accent: '#e15046' },
   wick: { name: 'John Wick', short: 'WICK', initials: 'JW', tag: 'BABA YAGA', gear: ['Jab', 'Pistol (8 rounds)', 'Whistle + Dog'], accent: '#a0afcd' },
+  homer: { name: 'Homer Simpson', short: 'HOMER', initials: 'HS', tag: "D'OH!", gear: ['Bonk', 'Boomerang Donut', 'Giant Donut', 'Choke (giant form only)'], accent: '#f07aa8' },
   spiderman: { name: 'Spider-Man', short: 'SPIDER-MAN', initials: 'SM', tag: 'WEB-SLINGER', gear: ['Strike', 'Electric Web Shooter', 'Web Launch'], accent: '#5078eb' },
   koolaid: { name: 'Kool-Aid Man', short: 'KOOL-AID', initials: 'KA', tag: 'OH YEAH!', gear: ['Headbutt', 'Butt Slam', 'Pink Straw'], accent: '#e8333f' },
   ironman: { name: 'Iron Man', short: 'IRON MAN', initials: 'IM', tag: 'GENIUS, BILLIONAIRE', gear: ['Right Hook', 'Repulsor', 'Unibeam'], accent: '#e8b32e' },
-  warden: { name: 'Darth Vader', short: 'VADER', initials: 'DV', tag: 'DARK LORD', gear: ['Spartan Kick', 'Lightsaber', 'Force Pull'], accent: '#c0243c' },
-  homer: { name: 'Homer Simpson', short: 'HOMER', initials: 'HS', tag: "D'OH!", gear: ['Bonk', 'Boomerang Donut', 'Giant Donut', 'Choke (giant form only)'], accent: '#f07aa8' },
   potato: { name: 'Mr. Potato Head', short: 'POTATO HEAD', initials: 'MP', tag: 'ANGRY EYES', gear: ['Spud Punch', 'Rocket Arm', 'Barrel Roll'], accent: '#d9823c' },
+  warden: { name: 'Darth Vader', short: 'VADER', initials: 'DV', tag: 'DARK LORD', gear: ['Spartan Kick', 'Lightsaber', 'Force Pull'], accent: '#c0243c' },
   thanos: { name: 'Thanos', short: 'THANOS', initials: 'TH', tag: 'INEVITABLE', gear: ['Titan Uppercut', 'Infinity Gauntlet (stone wheel)'], accent: '#9a5fb8' },
 };
 let selected = 'spongebob';
@@ -5955,7 +6069,8 @@ function pumpNet() { for (const m of NET.inbox.splice(0)) handleNet(m); }
 /* ---- gun game: the server runs the ladder, the lobby countdown and the win ---- */
 const GUN_ORDER = ['spongebob', 'jack', 'wick', 'homer', 'spiderman', 'koolaid', 'ironman', 'potato', 'warden', 'thanos'];          // spongebob, jack, wick, homer, spiderman, koolaid, ironman, potato (Mr. Potato Head), warden (Vader), thanos (last: a kill with him wins)
 const gg = { phase: 'off', level: 0, extreme: false };
-let mapVote = false, wantMap = 'plains';              // the MAP switch on the menu: Colosseum or Plains (majority decides, a tie is Plains)
+const MAP_CHOICES = ['plains', 'colosseum', 'factory'];
+let mapVote = 'plains', wantMap = 'plains';              // the MAP switch on the menu: Colosseum or Plains (majority decides, a tie is Plains)
 let extremeVote = false;                              // the EXTREME switch on the menu: sent with Play, the majority of the match decides
 const ggLevels = new Map();
 const bigEl = document.getElementById('big'), ggInfoEl = document.getElementById('gginfo');
@@ -6063,20 +6178,21 @@ function ggState(m) {
   if (!me) return;
   if (!freeMode) {                                   // the map: the lobby and countdown are on the plains, the match itself on whatever won the vote
     const live = m.phase === 'playing' || m.phase === 'ended';
-    const want = !live ? 'lobby' : m.mp === 'colosseum' ? 'colosseum' : 'plains';   // waiting = the white box; the match = whatever won the vote
+    const want = !live ? 'lobby' : (m.mp === 'colosseum' || m.mp === 'factory') ? m.mp : 'plains';   // waiting = the white box; the match = whatever won the vote
     if (want !== currentMap) {
       applyMap(want);
       if (want === 'colosseum') { const [sx, sz] = arenaSpawn(NET.my_id); teleportMe(sx, sz); showMsg('THE COLOSSEUM', 2.5); }
+      else if (want === 'factory') { const [sx, sz] = factorySpawn(NET.my_id); teleportMe(sx, sz); showMsg('THE FACTORY', 2.5); }
       else teleportMe(SPAWN_X, 0, false);
     }
   }
   const lv = ggLevels.get(NET.my_id);
   if (lv !== undefined) { gg.level = lv; if (GUN_ORDER[lv] !== me.kind) switchCharacter(GUN_ORDER[lv]); }
-  const votes = `\nExtreme votes: ${m.xv || 0}/${m.ready}\nColosseum votes: ${m.mv || 0}/${m.ready}`;
+  const votes = `\nExtreme votes: ${m.xv || 0}/${m.ready}\nColosseum votes: ${m.mv || 0}/${m.ready}\nFactory votes: ${m.fv || 0}/${m.ready}`;
   if (m.phase === 'lobby') setBig('Waiting for another player...' + votes + '\nHold H to go back to the menu');
   else if (m.phase === 'countdown') setBig(`Game starts in ${m.left}` + votes);
   else if (m.phase === 'playing') {
-    if (prev === 'countdown') setBig((gg.extreme ? 'GO!\nEXTREME MODE' : 'GO!') + (m.mp === 'colosseum' ? '\nTHE COLOSSEUM' : ''), '', 1.5); else { setBig(''); showMsg('Game in progress - catch up!' + (gg.extreme ? '  (EXTREME MODE)' : ''), 2.5); }
+    if (prev === 'countdown') setBig((gg.extreme ? 'GO!\nEXTREME MODE' : 'GO!') + (m.mp === 'colosseum' ? '\nTHE COLOSSEUM' : m.mp === 'factory' ? '\nTHE FACTORY' : ''), '', 1.5); else { setBig(''); showMsg('Game in progress - catch up!' + (gg.extreme ? '  (EXTREME MODE)' : ''), 2.5); }
   }
   ggHud();
 }
@@ -6156,7 +6272,7 @@ function startGame(free = false) {
   document.getElementById('menu').classList.add('hidden');
   document.getElementById('hud').classList.remove('hidden');
   menuGroup.visible = false;
-  applyMap(!NET && QS.get('map') === 'colosseum' ? 'colosseum' : 'plains');   // (free play, the lobby and solo are on the plains; ?map=colosseum previews the arena in solo)
+  applyMap(!NET && (QS.get('map') === 'colosseum' || QS.get('map') === 'factory') ? QS.get('map') : 'plains');   // (free play, the lobby and solo are on the plains; ?map=colosseum / ?map=factory previews that map in solo)
   me = makePlayer(NET && !free ? GUN_ORDER[0] : selected);   // online gun game: everyone starts as the first fighter; free play and solo: whoever you picked                           // a brand-new player: full health, every cooldown ready
   Object.assign(me, { x: ghostPos.x, y: ghostPos.y, z: ghostPos.z, yaw: ghostPos.yaw });
   me.body.ry = ghostPos.ry; me.root.position.set(me.x, me.y, me.z); me.camPos.set(me.x, me.y + 1.6, me.z);
@@ -6176,7 +6292,7 @@ function startGame(free = false) {
       gg.phase = 'lobby'; gg.level = 0; ggHud();
       applyMap('lobby'); teleportMe(SPAWN_X, 0, false);   // waiting: you are in the white box
       setBig('Waiting for another player...\nHold H to go back to the menu');
-      NET.send({ t: 'ready', ex: extremeVote ? 1 : 0, mp: mapVote ? 1 : 0 });   // I clicked Play (and whether I want EXTREME / the Colosseum)
+      NET.send({ t: 'ready', ex: extremeVote ? 1 : 0, mp: mapVote });   // I clicked Play (and whether I want EXTREME / the Colosseum)
     }
   } else {
     for (let i = 0; i < 8; i++) {                     // eight target dummies in a ring around the spawn
@@ -6217,7 +6333,7 @@ function returnToMenu() {
 const extremeBtn = document.getElementById('extreme');
 extremeBtn.addEventListener('click', () => { extremeVote = !extremeVote; extremeBtn.classList.toggle('on', extremeVote); extremeBtn.textContent = extremeVote ? 'EXTREME: ON' : 'EXTREME: OFF'; });
 const mapBtn = document.getElementById('mapvote');
-mapBtn.addEventListener('click', () => { mapVote = !mapVote; mapBtn.classList.toggle('on', mapVote); mapBtn.textContent = mapVote ? 'MAP: COLOSSEUM' : 'MAP: PLAINS'; });
+mapBtn.addEventListener('click', () => { mapVote = MAP_CHOICES[(MAP_CHOICES.indexOf(mapVote) + 1) % MAP_CHOICES.length]; mapBtn.classList.toggle('on', mapVote !== 'plains'); mapBtn.textContent = 'MAP: ' + mapVote.toUpperCase(); });   // click to cycle Plains -> Colosseum -> Factory
 document.getElementById('play').addEventListener('click', () => startGame());
 document.getElementById('free').addEventListener('click', () => startGame(true));
 if (NET) {
