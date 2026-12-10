@@ -620,12 +620,41 @@ const lobbyGroup = new THREE.Group(); lobbyGroup.visible = false; world.add(lobb
 }
 /* =====================================================================
    THE FACTORY: a huge, dark grey box of a map. One big central room, long halls out to rooms on every side, and lots of smaller
-   rooms and tunnels branching off them (a bit like the Among Us ship). Walls are grid blocks; there is a ceiling. No decoration yet.
+   rooms and tunnels branching off them (a bit like the Among Us ship). Walls are grid blocks; there is a ceiling.
+   Every room has its own colours and its own kind of stuff in it (crates, tanks, conveyor belts, consoles, furnaces...).
    ===================================================================== */
 const FACT_C = 3, FACT_N = 80, FACT_H = 14, FACT_HALF = FACT_C * FACT_N / 2;       // 80 x 80 cells of 3 units: 240 across
-const factorySolid = new Uint8Array(FACT_N * FACT_N).fill(1);                       // 1 = wall block, 0 = open floor
+const FACT_HUB_H = 30;                                                              // the big central room's ceiling is much higher than everywhere else (14)
+const FACT_STEP = 0.75;                                                             // how high a step you just walk up in the Factory (stairs); crates need a jump
+const factorySolid = new Uint8Array(FACT_N * FACT_N).fill(1);                       // 1 = wall block (full height), 0 = not a wall
+const factoryTop = new Float32Array(FACT_N * FACT_N);                               // how tall whatever fills each cell is: FACT_H for a wall, less for a prop, 0 = open floor
+const factoryCeil = new Float32Array(FACT_N * FACT_N).fill(FACT_H);                 // ceiling height of each cell on the first floor (the central room is taller)
+const FACT_Y2 = 15, FACT_H2 = 11;                                                   // the SECOND FLOOR: its floor is the first floor's ceiling slab (y 15), and it is 11 high
+const factoryF2 = new Uint8Array(FACT_N * FACT_N);                                  // 1 = open floor on the second floor
+const factoryHole = new Uint8Array(FACT_N * FACT_N);                                // 1 = an open hatch: a hole through both floors; 2 = an air shaft: a hole in the first floor's ceiling only (the vent above it is a grate)
+const FACT_F2TINT = [];                                                             // floor colours of the second floor's rooms [rect, colour]
+const factoryLedge = new Uint8Array(FACT_N * FACT_N);                               // the doorway through the central room's wall onto the second floor (a standable ledge)
+const FACT_STAIRS = [], FACT_STEPVIS = [], FACT_VENTS = [];                         // stairs {x0, x1, zLow, run, rise, n}; their drawn steps; air vents {x, z, y, r, to, dur, arc, kind}
+const factoryRoom = new Int16Array(FACT_N * FACT_N);                                // which room a cell is in (0 = a hall, a tunnel or a wall)
 const FACT_SPAWNS = [];                                                             // [x, z] spawn spots: the middle of the rooms
-const factoryGroup = new THREE.Group(); factoryGroup.visible = false; world.add(factoryGroup);
+const FACT_ROOMS = [], FACT_PROPS = [], FACT_DECO = [];                             // rooms {id, rect, theme, floor, wall, acc}; solid props {x, z, w, d, h, col}; flat decorations {x, z, w, d, y, h, col}
+const FACT_THEME = {                                                                // [floor colour, wall tint, accent colour] of every kind of room
+  hub: [[46, 46, 56], [0.40, 0.41, 0.48], [232, 190, 40]],
+  conveyor: [[76, 54, 34], [0.55, 0.38, 0.22], [244, 140, 36]],
+  crates: [[68, 56, 42], [0.50, 0.40, 0.28], [196, 146, 76]],
+  tanks: [[30, 60, 72], [0.22, 0.42, 0.50], [60, 196, 220]],
+  console: [[30, 66, 46], [0.24, 0.46, 0.32], [70, 226, 112]],
+  furnace: [[78, 34, 30], [0.54, 0.24, 0.20], [252, 92, 48]],
+  cold: [[46, 70, 92], [0.34, 0.50, 0.64], [156, 224, 255]],
+  generator: [[80, 74, 30], [0.54, 0.50, 0.20], [255, 222, 60]],
+  assembly: [[64, 38, 84], [0.42, 0.26, 0.54], [196, 112, 244]],
+};
+const FACT_SIDE = [                                                                 // the eight side rooms each get their own colours
+  [[34, 66, 66], [0.20, 0.42, 0.42], [70, 220, 210]], [[74, 52, 36], [0.52, 0.36, 0.24], [236, 128, 56]],
+  [[78, 72, 34], [0.52, 0.48, 0.20], [255, 214, 50]], [[40, 70, 38], [0.26, 0.46, 0.24], [120, 230, 70]],
+  [[40, 50, 86], [0.26, 0.32, 0.56], [96, 140, 255]], [[84, 38, 54], [0.54, 0.24, 0.34], [255, 90, 130]],
+  [[60, 44, 84], [0.38, 0.28, 0.54], [176, 110, 255]], [[78, 78, 82], [0.50, 0.50, 0.54], [240, 240, 250]],
+];
 {
   const N = FACT_N, C = FACT_C;
   const images = r => {                                      // every mirror / turn of a rectangle [x0, z0, x1, z1) (the map is symmetric)
@@ -633,87 +662,383 @@ const factoryGroup = new THREE.Group(); factoryGroup.visible = false; world.add(
     for (const sw of [0, 1]) {
       const [x0, z0, x1, z1] = sw ? [r[1], r[0], r[3], r[2]] : r;
       for (const mx of [0, 1]) for (const mz of [0, 1]) {
-        const q = [mx ? N - x1 : x0, mz ? N - z1 : z0, mx ? N - x0 : x0 + (x1 - x0), mz ? N - z0 : z0 + (z1 - z0)];
+        const q = [mx ? N - x1 : x0, mz ? N - z1 : z0, mx ? N - x0 : x1, mz ? N - z0 : z1];
         out.set(q.join(','), q);
       }
     }
     return [...out.values()];
   };
-  const fill = (r, v) => { for (let z = r[1]; z < r[3]; z++) for (let x = r[0]; x < r[2]; x++) factorySolid[z * N + x] = v; };
-  const OPEN = [
-    [28, 28, 52, 52],                                        // the big central room
-    [38, 14, 42, 28],                                        // the main halls out of it...
-    [30, 4, 50, 14],                                         // ...to a room at the end of each
-    [6, 6, 20, 20],                                          // a big room in every corner
-    [20, 9, 30, 12], [9, 20, 12, 30],                        // tunnels from each corner room to the end rooms either side of it
-    [24, 16, 34, 26], [34, 19, 38, 22],                      // side rooms off the halls, with a short tunnel into the hall
-    [29, 26, 32, 28],                                        // a tunnel from each side room into the central room
-    [20, 16, 24, 19],                                        // and one from each side room out to the corner room
-  ];
-  for (const r of OPEN) for (const q of images(r)) fill(q, 0);
-  for (const r of [[33, 33, 37, 37], [39, 39, 41, 41]]) for (const q of images(r)) fill(q, 1);   // tables / blocks in the central room for cover
-  const spots = [[[6, 6, 20, 20]], [[30, 4, 50, 14]], [[24, 16, 34, 26]], [[29, 39, 31, 41]]];  // corners first, then end rooms, side rooms, the middle
-  for (const grp of spots) for (const r of grp) for (const q of images(r)) {
+  const fill2 = r => { for (let z = r[1]; z < r[3]; z++) for (let x = r[0]; x < r[2]; x++) factoryF2[z * N + x] = 1; };
+  const fill = (r, v, id = 0) => { for (let z = r[1]; z < r[3]; z++) for (let x = r[0]; x < r[2]; x++) { factorySolid[z * N + x] = v; factoryRoom[z * N + x] = id; } };
+  for (const r of [[38, 14, 42, 28], [20, 9, 30, 12], [9, 20, 12, 30], [34, 19, 38, 22], [29, 26, 32, 28], [20, 16, 24, 19]])   // halls and tunnels
+    for (const q of images(r)) fill(q, 0);
+  const themeFor = (kind, q) => {
+    const dx = (q[0] + q[2]) / 2 - N / 2, dz = (q[1] + q[3]) / 2 - N / 2;
+    if (kind === 'hub') return ['hub', ...FACT_THEME.hub];
+    if (kind === 'end') { const t = dz < -1 ? 'conveyor' : dz > 1 ? 'crates' : dx < 0 ? 'tanks' : 'console'; return [t, ...FACT_THEME[t]]; }
+    if (kind === 'corner') { const t = dx < 0 ? (dz < 0 ? 'furnace' : 'generator') : (dz < 0 ? 'cold' : 'assembly'); return [t, ...FACT_THEME[t]]; }
+    const i = (dx < 0 ? 0 : 1) + (dz < 0 ? 0 : 2) + (Math.abs(dx) > Math.abs(dz) ? 4 : 0);     // a side room
+    return [['lab', 'store', 'pillars', 'vats'][i % 4], ...FACT_SIDE[i]];
+  };
+  for (const [kind, r] of [['hub', [28, 28, 52, 52]], ['end', [30, 4, 50, 14]], ['corner', [6, 6, 20, 20]], ['side', [24, 16, 34, 26]]])
+    for (const q of images(r)) {
+      const [theme, floor, wall, acc] = themeFor(kind, q), id = FACT_ROOMS.length + 1;
+      fill(q, 0, id); FACT_ROOMS.push({ id, rect: q, theme, floor, wall, acc });
+    }
+  for (const q of [...images([6, 6, 20, 20]), ...images([30, 4, 50, 14]), ...images([24, 16, 34, 26]), ...images([29, 39, 31, 41])]) {   // spawn spots: corners first, then end rooms, side rooms, the middle
     const x = ((q[0] + q[2]) / 2 - N / 2) * C, z = ((q[1] + q[3]) / 2 - N / 2) * C;
     if (!FACT_SPAWNS.some(s => s[0] === x && s[1] === z)) FACT_SPAWNS.push([x, z]);
   }
+  for (let i = 0; i < N * N; i++) factoryTop[i] = factorySolid[i] ? FACT_H : 0;
+  for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {  // the central room (room 1) is tall: its ceiling, and the walls round it, go up to FACT_HUB_H
+    const c = z * N + x;
+    if (factoryRoom[c] === 1) factoryCeil[c] = FACT_HUB_H;
+    else if (factorySolid[c]) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const ix = x + dx, iz = z + dz;
+      if (ix >= 0 && iz >= 0 && ix < N && iz < N && factoryRoom[iz * N + ix] === 1) factoryTop[c] = FACT_HUB_H;
+    }
+  }
+  for (const [r, col] of [[[24, 24, 56, 27], [66, 74, 104]], [[24, 53, 56, 56], [66, 74, 104]], [[24, 27, 27, 53], [66, 74, 104]], [[53, 27, 56, 53], [66, 74, 104]],   // the SECOND FLOOR: a ring tunnel round the central room...
+                           [[38, 15, 42, 24], [58, 64, 92]], [[32, 9, 48, 15], [88, 66, 108]],                          // ...a tunnel out to a room on each side...
+                           [[17, 17, 25, 25], [58, 92, 96]]])                                                            // ...and a small room in every corner
+    for (const q of images(r)) { fill2(q); FACT_F2TINT.push([q, col]); }
+  for (let x = 44; x <= 46; x++) { factoryTop[27 * N + x] = FACT_Y2; factoryLedge[27 * N + x] = 1; }   // a doorway in the central room's north wall: its sill is the floor of the second floor
+  let openCells = 0; for (let i = 0; i < N * N; i++) if (!factoryTop[i]) openCells++;
+  const s0 = FACT_SPAWNS[0], start = Math.floor(s0[1] / C + N / 2) * N + Math.floor(s0[0] / C + N / 2), seen = new Uint8Array(N * N), stack = new Int32Array(N * N);
+  const connected = () => {                                  // is all the open floor still one piece? (a prop must never seal anything off)
+    seen.fill(0); let sp = 0, n = 0; stack[sp++] = start; seen[start] = 1;
+    while (sp) {
+      const c = stack[--sp]; n++;
+      const x = c % N, z = (c / N) | 0;
+      for (const d of [c + 1, c - 1, c + N, c - N]) {
+        if (d < 0 || d >= N * N || seen[d] || factoryTop[d]) continue;
+        if ((d === c + 1 && x === N - 1) || (d === c - 1 && x === 0)) continue;
+        seen[d] = 1; stack[sp++] = d;
+      }
+    }
+    return n === openCells;
+  };
+  const prop = (R, lx, lz, w, d, h, col) => {                // a solid prop at room-local cell (lx, lz): dropped if it would block a doorway, a spawn spot or the way through
+    const x0 = R.rect[0] + lx, z0 = R.rect[1] + lz;
+    for (let z = z0 - 1; z < z0 + d + 1; z++) for (let x = x0 - 1; x < x0 + w + 1; x++) {
+      const inside = x >= x0 && x < x0 + w && z >= z0 && z < z0 + d;
+      if (x < 0 || z < 0 || x >= N || z >= N) return false;
+      const c = z * N + x;
+      if (inside ? (factoryRoom[c] !== R.id || factoryTop[c]) : (!factorySolid[c] && factoryRoom[c] === 0)) return false;   // outside the room / already used / right next to a hall or tunnel
+    }
+    for (const s of FACT_SPAWNS) {
+      const sx = s[0] / C + N / 2, sz = s[1] / C + N / 2;
+      if (Math.max(Math.abs(x0 + w / 2 - sx) - w / 2, Math.abs(z0 + d / 2 - sz) - d / 2) < 1.6) return false;
+    }
+    for (let z = z0; z < z0 + d; z++) for (let x = x0; x < x0 + w; x++) factoryTop[z * N + x] = h;
+    openCells -= w * d;
+    if (!connected()) { for (let z = z0; z < z0 + d; z++) for (let x = x0; x < x0 + w; x++) factoryTop[z * N + x] = 0; openCells += w * d; return false; }
+    FACT_PROPS.push({ x: x0, z: z0, w, d, h, col });
+    return true;
+  };
+  const deco = (R, lx, lz, w, d, y, h, col) => FACT_DECO.push({ x: R.rect[0] + lx, z: R.rect[1] + lz, w, d, y, h, col });
+  const belt = (R, lx, lz, len, vert, acc) => {              // a conveyor belt: a dark strip with stripes across it (you can walk over it)
+    deco(R, lx, lz, vert ? 1 : len, vert ? len : 1, 0.04, 0.2, [30, 30, 34]);
+    for (let i = 0; i < len; i++) deco(R, vert ? lx + 0.05 : lx + i + 0.35, vert ? lz + i + 0.35 : lz + 0.05, vert ? 0.9 : 0.22, vert ? 0.22 : 0.9, 0.24, 0.03, acc);
+  };
+  const dim = (c, k) => c.map(v => Math.round(v * k));
+  const rgbOf = c => c;
+  for (const R of FACT_ROOMS) {
+    const w = R.rect[2] - R.rect[0], d = R.rect[3] - R.rect[1], A = R.acc, M = dim(R.acc, 0.5), t = R.theme;
+    deco(R, 0, 0, w, d, 0.02, 0.04, R.floor);                // the floor colour of the room
+    if (t === 'hub') {
+      prop(R, 15, 0, 4, 4, FACT_Y2, [84, 90, 108]);           // a landing at the top of the stairs, level with the second floor and joined to it by the doorway in the north wall
+      for (const [lx, lz] of [[5, 5], [5, 15], [15, 15]]) { prop(R, lx, lz, 4, 4, 1.9, [96, 104, 124]); deco(R, lx + 0.3, lz + 0.3, 3.4, 3.4, 1.9, 0.06, A); }
+      prop(R, 11, 11, 2, 2, 9, [190, 160, 46]);
+      for (const [lx, lz, ww, dd] of [[2, 2, 20, 0.12], [2, 21.88, 20, 0.12], [2, 2, 0.12, 20], [21.88, 2, 0.12, 20]]) deco(R, lx, lz, ww, dd, 0.05, 0.03, A);   // a yellow line round the middle
+      for (const [lx, lz, ww, dd] of [[15, 0, 4, 0.1], [15, 3.9, 4, 0.1], [15, 0, 0.1, 4], [18.9, 0, 0.1, 4]]) deco(R, lx, lz, ww, dd, FACT_Y2, 0.05, A);    // a yellow edge round the landing
+    } else if (t === 'conveyor') {
+      belt(R, 3, 2, 14, false, A); belt(R, 3, 4, 14, false, A);
+      prop(R, 1, 1, 2, 2, 4.2, [186, 104, 30]); prop(R, 17, 1, 2, 2, 4.2, [186, 104, 30]);
+      prop(R, 1, 7, 2, 2, 1.6, [120, 80, 40]); prop(R, 17, 7, 2, 2, 1.6, [120, 80, 40]);
+      for (const [lx, lz] of [[6.3, 2.2], [10.3, 4.2], [13.3, 2.2]]) deco(R, lx, lz, 0.5, 0.5, 0.24, 0.5, [190, 140, 70]);   // boxes riding the belts
+    } else if (t === 'crates') {
+      const wood = [[150, 104, 60], [128, 88, 52], [168, 120, 70], [110, 76, 46]];
+      [[2, 2, 2, 2, 1.8], [5, 2, 1, 1, 1.2], [2, 6, 2, 2, 1.9], [4, 7, 2, 1, 1.4], [16, 2, 2, 2, 1.9], [14, 4, 1, 1, 1.2], [16, 6, 2, 2, 1.7], [14, 7, 2, 1, 1.9]]
+        .forEach(([lx, lz, ww, dd, hh], i) => prop(R, lx, lz, ww, dd, hh, wood[i % 4]));
+    } else if (t === 'tanks') {
+      prop(R, 2, 2, 3, 3, 7, [50, 110, 126]); prop(R, 2, 15, 3, 3, 7, [50, 110, 126]);
+      prop(R, 7, 4, 1, 1, 1.6, [220, 140, 40]); prop(R, 7, 15, 1, 1, 1.6, [220, 140, 40]);
+      deco(R, 3.4, 5, 0.25, 10, 0.04, 0.3, [70, 150, 170]); deco(R, 3.4, 5, 3.6, 0.25, 0.04, 0.3, [70, 150, 170]);
+    } else if (t === 'console') {
+      for (const [lx, lz] of [[2, 3], [2, 11], [7, 3], [7, 11]]) { prop(R, lx, lz, 1, 6, 1.5, [36, 62, 52]); deco(R, lx + 0.15, lz + 0.3, 0.7, 5.4, 1.5, 0.05, A); }
+    } else if (t === 'furnace') {
+      for (const [lx, lz] of [[1, 1], [10, 10]]) { prop(R, lx, lz, 3, 3, 4.6, [118, 42, 34]); deco(R, lx + 0.4, lz + 0.4, 2.2, 2.2, 4.6, 0.08, [255, 150, 40]); }
+      prop(R, 1, 10, 1, 1, 1.2, [40, 34, 32]); prop(R, 12, 1, 1, 1, 1.2, [40, 34, 32]);
+    } else if (t === 'cold') {
+      for (const [lx, lz] of [[2, 2], [2, 8], [11, 2], [11, 8]]) prop(R, lx, lz, 1, 4, 4, [120, 164, 196]);
+      prop(R, 5, 1, 2, 1, 1.6, [190, 230, 250]); prop(R, 7, 12, 2, 1, 1.6, [190, 230, 250]);
+    } else if (t === 'generator') {
+      prop(R, 1, 1, 3, 2, 1.9, [190, 160, 40]); prop(R, 10, 11, 3, 2, 1.9, [190, 160, 40]); prop(R, 1, 11, 2, 2, 1.6, [150, 126, 34]); prop(R, 11, 1, 2, 2, 1.6, [150, 126, 34]);
+      for (const [lx, lz] of [[4, 4], [9, 4], [4, 9], [9, 9]]) prop(R, lx, lz, 1, 1, FACT_H, [140, 120, 40]);
+    } else if (t === 'assembly') {
+      belt(R, 3, 2, 10, true, A); belt(R, 10, 2, 10, true, A);
+      for (const [lx, lz] of [[1, 1], [11, 11], [1, 11], [11, 1]]) prop(R, lx, lz, 2, 2, 5, [104, 58, 146]);
+    } else if (t === 'lab') {
+      prop(R, 2, 2, 2, 1, 1.4, M); prop(R, 6, 7, 2, 1, 1.4, M); prop(R, 7, 2, 1, 1, 1.9, dim(A, 0.7));
+    } else if (t === 'store') {
+      prop(R, 1, 1, 2, 2, 1.8, M); prop(R, 7, 7, 2, 2, 1.9, M); prop(R, 1, 7, 1, 1, 1.4, dim(A, 0.7));
+    } else if (t === 'pillars') {
+      for (const [lx, lz] of [[2, 2], [7, 2], [2, 7], [7, 7]]) prop(R, lx, lz, 1, 1, FACT_H, M);
+    } else if (t === 'vats') {
+      prop(R, 1, 1, 2, 2, 1.9, M); prop(R, 7, 7, 2, 2, 1.9, M); prop(R, 7, 1, 1, 1, 1.4, dim(A, 0.7));
+    }
+  }
+  FACT_STAIRS.push({ x0: 9, x1: 18, zLow: 6, run: 1.2, rise: 0.6, n: 25 });   // the stairs: 25 steps climbing north from the middle of the room up to the landing (15 high)
+  for (let k = 1; k <= 25; k++) FACT_STEPVIS.push({ x: 9, z: 6 - 1.2 * k, w: 9, d: 1.2, h: 0.6 * k, col: k % 2 ? [128, 132, 150] : [108, 112, 130] });
+  const snap = v => (Math.floor(v / C + N / 2) + 0.5 - N / 2) * C;     // (a vent sits in the middle of a cell, because the hole through the floor is a whole cell)
+  const cellAt = (wx, wz) => (Math.floor(wz / C + N / 2)) * N + Math.floor(wx / C + N / 2);
+  const openLow = (wx, wz) => factoryTop[cellAt(wx, wz)] === 0, openUp = (wx, wz) => factoryF2[cellAt(wx, wz)] === 1 && !factoryLedge[cellAt(wx, wz)];
+  const dk = [22, 24, 28];
+  const sym = (fx, fz, tx, tz, swaps) => {                  // a vent and where it sends you, mirrored round the map
+    const done = new Set(), out = [];
+    for (const sw of swaps) for (const sx of [1, -1]) for (const sz of [1, -1]) {
+      const m = (x, z) => [sx * (sw ? z : x), sz * (sw ? x : z)], a = m(fx, fz), b = m(tx, tz), k = a.join(',');
+      if (!done.has(k)) { done.add(k); out.push([a, b]); }
+    }
+    return out;
+  };
+  for (const [a0, b] of [...sym(0, -58, 0, -64, [0, 1]), ...sym(-34.5, -46.5, -34.5, -44.5, [0])]) {   // AIR SHAFTS: a vent on the floor of the halls and side rooms; above it the ceiling is open up to a grate in the second floor
+    const a = [snap(a0[0]), snap(a0[1])];
+    if (!openLow(a[0], a[1]) || !openUp(a[0], a[1]) || !openUp(b[0], b[1]) || factoryHole[cellAt(a[0], a[1])]) continue;
+    factoryHole[cellAt(a[0], a[1])] = 2;
+    FACT_VENTS.push({ x: a[0], z: a[1], y: 0, r: 1.7, to: [b[0], b[1], FACT_Y2], dur: 1.7, arc: 3, kind: 'up' });
+    const cx = a[0] / C + N / 2, cz = a[1] / C + N / 2;
+    for (const y of [0, FACT_Y2]) {                          // the vent below, and the grate over the shaft in the second floor
+      FACT_DECO.push({ x: cx - 0.55, z: cz - 0.55, w: 1.1, d: 1.1, y: y + 0.02, h: 0.12, col: dk });
+      for (let i = 0; i < 4; i++) FACT_DECO.push({ x: cx - 0.45, z: cz - 0.4 + i * 0.26, w: 0.9, d: 0.1, y: y + 0.14, h: 0.04, col: [70, 224, 236] });
+    }
+  }
+  for (const [a0] of [...sym(-43.5, 0, 0, 0, [0, 1]), ...sym(14, -90, 0, 0, [0, 1])]) {                 // OPEN HATCHES in the second floor: a hole to look down through, and to drop down
+    const a = [snap(a0[0]), snap(a0[1])], c = cellAt(a[0], a[1]);
+    if (!openUp(a[0], a[1]) || !openLow(a[0], a[1]) || factoryHole[c]) continue;
+    factoryHole[c] = 1;
+    const cx = a[0] / C + N / 2, cz = a[1] / C + N / 2, rim = [255, 150, 40];
+    for (const [rx, rz, rw, rd] of [[-0.5, -0.5, 1, 0.1], [-0.5, 0.4, 1, 0.1], [-0.5, -0.5, 0.1, 1], [0.4, -0.5, 0.1, 1]])   // a bright orange rim round the hole
+      FACT_DECO.push({ x: cx + rx, z: cz + rz, w: rw, d: rd, y: FACT_Y2, h: 0.25, col: rim });
+  }
 }
-function factIsSolid(ix, iz) { return ix < 0 || iz < 0 || ix >= FACT_N || iz >= FACT_N || factorySolid[iz * FACT_N + ix] === 1; }
+const factoryGroup = new THREE.Group(); factoryGroup.visible = false; world.add(factoryGroup);
+function factIsSolid(ix, iz) { return ix < 0 || iz < 0 || ix >= FACT_N || iz >= FACT_N || factoryTop[iz * FACT_N + ix] > 0; }   // wall or prop: you can't walk here
+function factTop(ix, iz) { return ix < 0 || iz < 0 || ix >= FACT_N || iz >= FACT_N ? FACT_H : factoryTop[iz * FACT_N + ix]; }
 const factCell = v => Math.floor(v / FACT_C + FACT_N / 2);
-function factoryHit(p, pad = 0) {                            // is this point inside a wall block or the ceiling? (pad: also if it is that close to one)
-  if (p.y > FACT_H - 0.2 - pad) return true;
+function factF2Wall(ix, iz) {                                // a wall block of the second floor (the central room's void and the doorway ledge are not)
+  if (ix < 0 || iz < 0 || ix >= FACT_N || iz >= FACT_N) return true;
+  const c = iz * FACT_N + ix;
+  return !factoryF2[c] && factoryRoom[c] !== 1 && !factoryLedge[c];
+}
+function factCeilAt(x, z, y) {                               // how high the ceiling is over this spot, for someone at height y
+  const ix = factCell(x), iz = factCell(z);
+  if (ix >= 0 && iz >= 0 && ix < FACT_N && iz < FACT_N) {
+    const c = iz * FACT_N + ix;
+    if (factoryRoom[c] === 1) return FACT_HUB_H;                                                                  // the tall central room
+    if (factoryHole[c] === 1) return FACT_Y2 + FACT_H2;                                                           // an open hatch: nothing in the way all the way up
+    if (factoryHole[c] === 2 && y < FACT_Y2) return FACT_Y2;                                                      // an air shaft: open up to the grate
+  }
+  return y >= FACT_Y2 ? FACT_Y2 + FACT_H2 : FACT_H;                                                              // second floor / first floor
+}
+function stairH(x, z) {                                      // the height of the stair step under this spot (0 = no stairs here)
+  for (const s of FACT_STAIRS) {
+    if (x < s.x0 || x > s.x1) continue;
+    const d = s.zLow - z;
+    if (d > 0 && d < s.n * s.run) return s.rise * (Math.floor(d / s.run) + 1);
+  }
+  return 0;
+}
+function factoryHit(p, pad = 0) {                            // is this point inside a wall, a prop, the stairs, a floor slab or a ceiling? (pad: also if it is that close to one)
   const ix = factCell(p.x), iz = factCell(p.z);
-  if (factIsSolid(ix, iz)) return true;
+  if (p.y > factCeilAt(p.x, p.z, p.y) - 0.2 - pad) return true;
+  if (p.y < factTop(ix, iz) || p.y < stairH(p.x, p.z)) return true;
+  const up = p.y >= FACT_Y2 && p.y < FACT_Y2 + FACT_H2;
+  if (up && factF2Wall(ix, iz)) return true;
   if (pad <= 0) return false;
   for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-    if (!factIsSolid(ix + dx, iz + dz)) continue;
+    const t = factTop(ix + dx, iz + dz), wall2 = up && factF2Wall(ix + dx, iz + dz);
+    if (!wall2 && (t <= 0 || p.y >= t + pad * 0.5)) continue;
     const x0 = (ix + dx - FACT_N / 2) * FACT_C, z0 = (iz + dz - FACT_N / 2) * FACT_C;
     if (Math.hypot(p.x - clamp(p.x, x0, x0 + FACT_C), p.z - clamp(p.z, z0, z0 + FACT_C)) < pad) return true;
   }
   return false;
 }
+function factoryGround(o, r) {                               // the height of the floor under a walking body: crates, tables, the landing, the stairs and the second floor
+  let g = 0;
+  const ix = factCell(o.x), iz = factCell(o.z);
+  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+    const jx = ix + dx, jz = iz + dz;
+    if (jx < 0 || jz < 0 || jx >= FACT_N || jz >= FACT_N) continue;
+    const c = jz * FACT_N + jx, t = factoryTop[c];
+    if (t <= 0 || o.y < t - FACT_STEP || (factorySolid[c] && !factoryLedge[c])) continue;   // (walls are never stood on, but the doorway ledge is)
+    const x0 = (jx - FACT_N / 2) * FACT_C, z0 = (jz - FACT_N / 2) * FACT_C;
+    if (Math.hypot(o.x - clamp(o.x, x0, x0 + FACT_C), o.z - clamp(o.z, z0, z0 + FACT_C)) < r * 0.5) g = Math.max(g, t);
+  }
+  const h = stairH(o.x, o.z);
+  if (h > 0 && o.y >= h - FACT_STEP) g = Math.max(g, h);
+  if (o.y >= FACT_Y2 - FACT_STEP && ix >= 0 && iz >= 0 && ix < FACT_N && iz < FACT_N && factoryF2[iz * FACT_N + ix] && factoryHole[iz * FACT_N + ix] !== 1) g = Math.max(g, FACT_Y2);   // the second floor (not over an open hatch)
+  return g;
+}
+function factoryPathEnd(x0, z0, x1, z1, y) {                 // moved in a straight line from (x0, z0) to (x1, z1) at height y: where do you end up? (stopped by walls, props and the stairs; anywhere else just the end)
+  if (!FACTORY) return [x1, z1];
+  const dx = x1 - x0, dz = z1 - z0, len = Math.hypot(dx, dz);
+  if (len < 1e-6) return [x1, z1];
+  const q = { x: x0, y: y + 0.6, z: z0 };
+  let lx = x0, lz = z0;
+  for (let t = 0.5; ; t += 0.5) {
+    const d = Math.min(t, len);
+    q.x = x0 + dx / len * d; q.z = z0 + dz / len * d;
+    if (factoryHit(q, 0.4)) break;
+    lx = q.x; lz = q.z;
+    if (d >= len) break;
+  }
+  return [lx, lz];
+}
+function ventStep(o, dt) {                                   // blown up an air shaft: slide to the middle of the vent, rise straight up through the hole, then arc over onto the floor beside it
+  const v = o.vent; v.t += dt;
+  const u = Math.min(1, v.t / v.dur), a = Math.min(1, u / 0.6), b = Math.max(0, (u - 0.6) / 0.4), e = b * b * (3 - 2 * b), c = Math.min(1, u / 0.2);
+  const cx = v.x0 + (v.cx - v.x0) * c, cz = v.z0 + (v.cz - v.z0) * c;
+  o.x = cx + (v.x1 - cx) * e; o.z = cz + (v.z1 - cz) * e;
+  o.y = a < 1 ? v.y0 + (v.y1 + v.arc - v.y0) * Math.sin(a * Math.PI / 2) : v.y1 + v.arc * (1 - e);
+  o.vy = 0; o.grounded = false;
+  if (u >= 1) { o.y = v.y1; o.grounded = true; o.vent = null; o.vent_cd = 0.8; }
+}
 function factoryPush(o, r) {                                 // shove a walking body (a circle of radius r) out of the wall blocks
-  for (let pass = 0; pass < 2; pass++) {
-    const ix = factCell(o.x), iz = factCell(o.z);
-    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
-      if (!factIsSolid(ix + dx, iz + dz)) continue;
-      const x0 = (ix + dx - FACT_N / 2) * FACT_C, z0 = (iz + dz - FACT_N / 2) * FACT_C, x1 = x0 + FACT_C, z1 = z0 + FACT_C;
-      const qx = clamp(o.x, x0, x1), qz = clamp(o.z, z0, z1), ex = o.x - qx, ez = o.z - qz, d = Math.hypot(ex, ez);
-      if (d >= r) continue;
-      if (d > 1e-6) { o.x += ex / d * (r - d); o.z += ez / d * (r - d); }
-      else {                                                 // right inside a block: out through the nearest face
-        const m = Math.min(o.x - x0, x1 - o.x, o.z - z0, z1 - o.z);
-        if (m === o.x - x0) o.x = x0 - r; else if (m === x1 - o.x) o.x = x1 + r; else if (m === o.z - z0) o.z = z0 - r; else o.z = z1 + r;
-      }
+  const shove = (x0, z0, x1, z1) => {
+    const qx = clamp(o.x, x0, x1), qz = clamp(o.z, z0, z1), ex = o.x - qx, ez = o.z - qz, d = Math.hypot(ex, ez);
+    if (d >= r) return;
+    if (d > 1e-6) { o.x += ex / d * (r - d); o.z += ez / d * (r - d); }
+    else {                                                   // right inside a block: out through the nearest face
+      const m = Math.min(o.x - x0, x1 - o.x, o.z - z0, z1 - o.z);
+      if (m === o.x - x0) o.x = x0 - r; else if (m === x1 - o.x) o.x = x1 + r; else if (m === o.z - z0) o.z = z0 - r; else o.z = z1 + r;
     }
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    const ix = factCell(o.x), iz = factCell(o.z), upstairs = o.y >= FACT_Y2 - 1.5;
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const x0 = (ix + dx - FACT_N / 2) * FACT_C, z0 = (iz + dz - FACT_N / 2) * FACT_C;
+      if (factIsSolid(ix + dx, iz + dz) && o.y < factTop(ix + dx, iz + dz) - FACT_STEP) shove(x0, z0, x0 + FACT_C, z0 + FACT_C);   // (high enough to stand on top of it: not in the way)
+      else if (upstairs && factF2Wall(ix + dx, iz + dz)) shove(x0, z0, x0 + FACT_C, z0 + FACT_C);                                    // the second floor's own walls
+    }
+  }
+  for (const st of FACT_STAIRS) {                            // the sides of the stairs are walls once the steps are too high to step up
+    if (o.x < st.x0 - r || o.x > st.x1 + r) continue;
+    const h = stairH(clamp(o.x, st.x0, st.x1), o.z);
+    if (h > 0 && o.y < h - FACT_STEP) o.x = o.x < (st.x0 + st.x1) / 2 ? st.x0 - r : st.x1 + r;
   }
 }
 {
   const N = FACT_N, C = FACT_C, tmpM = new THREE.Matrix4(), tmpC = new THREE.Color(), arng = mulberry32(777);
   const geo = new THREE.BoxGeometry(1, 1, 1), pos = geo.attributes.position, nor = geo.attributes.normal, cols = new Float32Array(pos.count * 3);
   for (let i = 0; i < pos.count; i++) {                      // the materials are unlit, so the shading is painted on: darker toward the floor, sides a touch darker than fronts
-    let s = Math.abs(nor.getX(i)) > 0.5 ? 0.74 : 1;
-    s *= 0.5 + 0.5 * (pos.getY(i) + 0.5);
-    cols[i * 3] = cols[i * 3 + 1] = cols[i * 3 + 2] = s;
+    let sh = Math.abs(nor.getX(i)) > 0.5 ? 0.74 : 1;
+    sh *= 0.5 + 0.5 * (pos.getY(i) + 0.5);
+    cols[i * 3] = cols[i * 3 + 1] = cols[i * 3 + 2] = sh;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
   const wall = [];
   for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
-    if (!factIsSolid(x, z)) continue;
+    if (!factorySolid[z * N + x]) continue;
+    let edge = false, room = 0;
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const ix = x + dx, iz = z + dz;
+      if (ix < 0 || iz < 0 || ix >= N || iz >= N || factorySolid[iz * N + ix]) continue;
+      edge = true; room = Math.max(room, factoryRoom[iz * N + ix]);       // (a wall takes the colours of the room it faces; halls and tunnels stay grey)
+    }
+    if (edge) wall.push([x, z, room ? FACT_ROOMS[room - 1] : null, 0, factoryTop[z * N + x]]);      // (only blocks that touch open floor are ever seen; those round the tall central room are tall too)
+  }
+  for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {  // over every doorway into the tall central room: a block from the low ceiling up to the high one
+    if (factorySolid[z * N + x] || factoryRoom[z * N + x]) continue;
+    let nearHub = false;
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) { const ix = x + dx, iz = z + dz; if (ix >= 0 && iz >= 0 && ix < N && iz < N && factoryRoom[iz * N + ix] === 1) nearHub = true; }
+    if (nearHub) wall.push([x, z, FACT_ROOMS[0], FACT_H, FACT_HUB_H - FACT_H]);
+  }
+  const R2 = { wall: [0.26, 0.31, 0.44], acc: [96, 150, 255] };
+  for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
+    const c = z * N + x;
+    if (factoryLedge[c]) { wall.push([x, z, FACT_ROOMS[0], FACT_Y2 + FACT_H2, FACT_HUB_H - FACT_Y2 - FACT_H2]); continue; }   // over the doorway onto the second floor: a block up to the central room's ceiling
+    if (factoryF2[c] || factoryRoom[c] === 1 || factoryTop[c] >= FACT_HUB_H) continue;
     let edge = false;
-    for (let dz = -1; dz <= 1 && !edge; dz++) for (let dx = -1; dx <= 1; dx++) if (!factIsSolid(x + dx, z + dz)) { edge = true; break; }
-    if (edge) wall.push([x, z]);                             // (only blocks that touch open floor are ever seen)
+    for (let dz = -1; dz <= 1 && !edge; dz++) for (let dx = -1; dx <= 1; dx++) { const ix = x + dx, iz = z + dz; if (ix >= 0 && iz >= 0 && ix < N && iz < N && factoryF2[iz * N + ix]) { edge = true; break; } }
+    if (edge) wall.push([x, z, R2, FACT_Y2, FACT_H2]);       // the walls of the second floor's tunnels and rooms
   }
   const im = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide }), wall.length);
-  wall.forEach(([x, z], i) => {
-    im.setMatrixAt(i, tmpM.makeScale(C, FACT_H, C).setPosition((x + 0.5 - N / 2) * C, FACT_H / 2, (z + 0.5 - N / 2) * C));
-    const k = 1 + (arng() - 0.5) * 0.1;
-    im.setColorAt(i, tmpC.setRGB(0.40 * k, 0.40 * k, 0.43 * k));
+  const band = new THREE.InstancedMesh(GEO_B, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), wall.length);   // a bright stripe low on every wall, in the room's accent colour
+  wall.forEach(([x, z, R, y0, hh], i) => {
+    const px = (x + 0.5 - N / 2) * C, pz = (z + 0.5 - N / 2) * C, k = 1 + (arng() - 0.5) * 0.1, w = R ? R.wall : [0.40, 0.40, 0.43], a = R ? R.acc : [96, 96, 108];
+    im.setMatrixAt(i, tmpM.makeScale(C, hh, C).setPosition(px, y0 + hh / 2, pz));
+    im.setColorAt(i, tmpC.setRGB(w[0] * k, w[1] * k, w[2] * k));
+    band.setMatrixAt(i, tmpM.makeScale(C + 0.05, 0.5, C + 0.05).setPosition(px, y0 ? y0 - 0.4 : 1.2, pz));      // (over a doorway the stripe runs along the bottom of the lintel)
+    band.setColorAt(i, tmpC.setRGB(a[0] / 255 * 0.8, a[1] / 255 * 0.8, a[2] / 255 * 0.8));
   });
-  im.frustumCulled = false; factoryGroup.add(im);
-  const slab = (y, h, col) => { const m = new THREE.Mesh(GEO_B, getMat(col)); m.scale.set(N * C + 2, h, N * C + 2); m.position.set(0, y, 0); factoryGroup.add(m); };
-  slab(-0.5, 1, rgb(52, 52, 58));                            // floor
-  slab(FACT_H + 0.5, 1, rgb(26, 26, 30));                    // ceiling
+  im.frustumCulled = false; band.frustumCulled = false; factoryGroup.add(im, band);
+  const mats = new Map(), matFor = c => { const key = c.join(','); if (!mats.has(key)) mats.set(key, new THREE.MeshBasicMaterial({ color: rgb(c[0], c[1], c[2]), vertexColors: true, side: THREE.DoubleSide })); return mats.get(key); };
+  for (const p of FACT_PROPS) {                              // the solid things standing in the rooms
+    const m = new THREE.Mesh(geo, matFor(p.col));
+    m.scale.set(p.w * C, p.h, p.d * C); m.position.set((p.x + p.w / 2 - N / 2) * C, p.h / 2, (p.z + p.d / 2 - N / 2) * C); factoryGroup.add(m);
+  }
+  for (const q of FACT_DECO) {                               // flat things on the floor: the room colours, conveyor belts, markings, lights on top of props
+    const m = new THREE.Mesh(GEO_B, getMat(rgb(q.col[0], q.col[1], q.col[2])));
+    m.scale.set(q.w * C, q.h, q.d * C); m.position.set((q.x + q.w / 2 - N / 2) * C, q.y + q.h / 2, (q.z + q.d / 2 - N / 2) * C); factoryGroup.add(m);
+  }
+  for (const st of FACT_STEPVIS) {                           // the stairs to the deck (walked up with the smooth rule in stairH)
+    const m = new THREE.Mesh(geo, matFor(st.col));
+    m.scale.set(st.w, st.h, st.d); m.position.set(st.x + st.w / 2, st.h / 2, st.z + st.d / 2); factoryGroup.add(m);
+  }
+  const slab = (x0, z0, x1, z1, y, h, col) => { const m = new THREE.Mesh(GEO_B, getMat(col)); m.scale.set(x1 - x0, h, z1 - z0); m.position.set((x0 + x1) / 2, y, (z0 + z1) / 2); factoryGroup.add(m); };
+  const E = FACT_HALF + 1, HB = 36;                          // (the tall central room is the square -36..36)
+  slab(-E, -E, E, E, -0.5, 1, rgb(52, 52, 58));              // floor
+  const bands = (y, h, col) => { slab(-E, -E, E, -HB, y, h, col); slab(-E, HB, E, E, y, h, col); slab(-E, -HB, -HB, HB, y, h, col); slab(HB, -HB, E, HB, y, h, col); };   // everywhere round the central room
+  const tint = new Map();                                    // the second floor's room colours, cell by cell
+  for (const [q, col] of FACT_F2TINT) for (let z = q[1]; z < q[3]; z++) for (let x = q[0]; x < q[2]; x++) tint.set(z * N + x, col);
+  const tiles = (y, h, colorOf, skip) => {                   // a floor slab made of one tile per cell, so there can be holes in it
+    const list = [];
+    for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) { const c = z * N + x; if (factoryRoom[c] !== 1 && !skip(c)) list.push([x, z, c]); }
+    const m = new THREE.InstancedMesh(GEO_B, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), list.length);
+    list.forEach(([x, z, c], i) => {
+      const col = colorOf(c);
+      m.setMatrixAt(i, tmpM.makeScale(C + 0.02, h, C + 0.02).setPosition((x + 0.5 - N / 2) * C, y, (z + 0.5 - N / 2) * C));
+      m.setColorAt(i, tmpC.setRGB(col[0] / 255, col[1] / 255, col[2] / 255));
+    });
+    m.frustumCulled = false; factoryGroup.add(m);
+  };
+  tiles(FACT_H + 0.25, 0.5, () => [26, 26, 30], c => factoryHole[c] > 0);                         // the first floor's ceiling (open over the air shafts and the hatches)...
+  tiles(FACT_H + 0.75, 0.5, c => tint.get(c) || [48, 50, 64], c => factoryHole[c] === 1);          // ...which is the second floor's floor (open at the hatches)
+  bands(FACT_Y2 + FACT_H2 + 0.25, 0.5, rgb(28, 30, 40));     // the second floor's ceiling
+  slab(-HB, -HB, HB, HB, FACT_HUB_H + 0.5, 1, rgb(30, 30, 38));   // the central room's high ceiling
+  // ---- so nobody gets lost: every hall floor is tinted by compass direction, and every room gets a big name sign + a lamp in its colour ----
+  {
+    const SEC = [[120, 60, 60], [120, 96, 50], [100, 112, 50], [56, 112, 60], [50, 108, 112], [56, 80, 128], [100, 66, 130], [124, 56, 100]];   // 8 directions round the centre
+    const list = [];
+    for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) { const c = z * N + x; if (!factorySolid[c] && !factoryRoom[c]) list.push([x, z]); }
+    const fm = new THREE.InstancedMesh(GEO_B, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }), list.length);
+    list.forEach(([x, z], i) => {
+      const a = Math.atan2(z + 0.5 - N / 2, x + 0.5 - N / 2), k = SEC[Math.floor((a + Math.PI) / (Math.PI / 4)) % 8], chk = ((x >> 1) + (z >> 1)) & 1 ? 0.8 : 1;   // (a loose check pattern, so you can see how fast you are moving)
+      fm.setMatrixAt(i, tmpM.makeScale(C, 0.04, C).setPosition((x + 0.5 - N / 2) * C, 0.03, (z + 0.5 - N / 2) * C));
+      fm.setColorAt(i, tmpC.setRGB(k[0] / 255 * chk, k[1] / 255 * chk, k[2] / 255 * chk));
+    });
+    fm.frustumCulled = false; factoryGroup.add(fm);
+    const NAMES = { hub: 'CENTRAL HALL', conveyor: 'CONVEYORS', crates: 'CRATE STORE', tanks: 'TANK ROOM', console: 'CONTROL ROOM', furnace: 'FURNACE', cold: 'COLD STORE', generator: 'GENERATOR', assembly: 'ASSEMBLY' };
+    const sideN = {};
+    for (const R of FACT_ROOMS) {
+      const A = R.acc, nm = NAMES[R.theme] || (R.theme || 'ROOM').toUpperCase(), tag = R.theme === 'hub' ? '' : ' ' + R.id;
+      const cv = document.createElement('canvas'); cv.width = 512; cv.height = 128; const g = cv.getContext('2d');
+      g.fillStyle = 'rgba(10,10,14,0.82)'; g.fillRect(0, 0, 512, 128);
+      g.fillStyle = `rgb(${A[0]},${A[1]},${A[2]})`; g.fillRect(0, 0, 512, 14); g.fillRect(0, 114, 512, 14);
+      g.font = 'bold 64px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(nm + tag, 256, 66, 490);
+      const tex = new THREE.CanvasTexture(cv);
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: true, fog: false }));
+      const cx = ((R.rect[0] + R.rect[2]) / 2 - N / 2) * C, cz = ((R.rect[1] + R.rect[3]) / 2 - N / 2) * C, big = R.theme === 'hub';
+      sp.scale.set(big ? 36 : 18, big ? 9 : 4.5, 1); sp.position.set(cx, big ? 24 : 10.5, cz); factoryGroup.add(sp);
+      if (!big) {                                            // a lamp slab on the ceiling in the room's colour
+        const w = (R.rect[2] - R.rect[0]) * C * 0.6, d = (R.rect[3] - R.rect[1]) * C * 0.6;
+        const m = new THREE.Mesh(GEO_B, getMat(rgb(A[0], A[1], A[2]))); m.scale.set(w, 0.15, d); m.position.set(cx, FACT_H - 0.1, cz); factoryGroup.add(m);
+      }
+    }
+  }
 }
 const plainsLumps = bushLumps.slice();                    // (the bushes, kept so the plains can come back)
 let currentMap = 'plains';
@@ -736,7 +1061,7 @@ function factorySpawn(id) {                               // match start in the 
 }
 function teleportMe(x, z, face = true) {
   if (!me) return;
-  me.x = clamp(x, -LIM, LIM); me.z = clamp(z, -LIM, LIM); me.y = height(me.x, me.z); me.vy = 0; me.grounded = true;
+  me.x = clamp(x, -LIM, LIM); me.z = clamp(z, -LIM, LIM); me.y = height(me.x, me.z); me.vy = 0; me.grounded = true; me.vent = null;
   if (face) me.yaw = Math.atan2(-me.x, -me.z) / D2R;
   me.root.position.set(me.x, me.y, me.z); me.camPos.set(me.x, me.y + 1.6, me.z);
 }
@@ -2288,6 +2613,7 @@ function respawnPlayer() {
   if (o.uni) endUnibeam(o);
   o.fp_left = 0;
   o.web_t = 0;
+  o.vent = null; o.vent_cd = 1;
   if (ARENA) {                                             // Colosseum: anywhere on the sand, away from the other players, never inside a pillar
     let best = [0, 0], bd = -1;
     for (let i = 0; i < 14; i++) {
@@ -2549,7 +2875,7 @@ function inForceCone(pl, x, y, z) {                                      // pl =
 }
 function pullToward(v, px, pz, dt) {
   const dx = px - v.x, dz = pz - v.z, d = Math.hypot(dx, dz), step = Math.min(FORCEPULL_SPEED * dt, d - FORCEPULL_STOP);
-  if (step > 0) { v.x = clamp(v.x + dx / d * step, -LIM, LIM); v.z = clamp(v.z + dz / d * step, -LIM, LIM); }
+  if (step > 0) { [v.x, v.z] = factoryPathEnd(v.x, v.z, clamp(v.x + dx / d * step, -LIM, LIM), clamp(v.z + dz / d * step, -LIM, LIM), v.y); }
 }
 function forcePullers() {
   const a = [];
@@ -3496,8 +3822,10 @@ function updateLaunch(o, dt) {             // thrown forward: covers 2/3 of the 
   const w = o.wl; w.t += dt;
   const u = Math.min(1, w.t / WEBLAUNCH_FLY_TIME), e = 1 - (1 - u) ** 2;
   const p = w.start.clone().addScaledVector(w.dir, WEBLAUNCH_DIST * e);
-  o.x = clamp(p.x, -LIM, LIM); o.z = clamp(p.z, -LIM, LIM);
-  o.y = height(o.x, o.z) + 1.3 * Math.sin(Math.PI * u);
+  const [ex, ez] = factoryPathEnd(o.x, o.z, clamp(p.x, -LIM, LIM), clamp(p.z, -LIM, LIM), w.start.y);   // (in the Factory a wall stops the flight)
+  const stopped = FACTORY && Math.hypot(ex - clamp(p.x, -LIM, LIM), ez - clamp(p.z, -LIM, LIM)) > 0.01;
+  o.x = ex; o.z = ez;
+  o.y = (FACTORY ? w.start.y : height(o.x, o.z)) + 1.3 * Math.sin(Math.PI * u);
   o.vy = 0; o.grounded = false;
   o.body.ry = Math.atan2(w.dir.x, w.dir.z) / D2R;
   const centre = new V3(o.x, o.y + 0.9, o.z);
@@ -3511,7 +3839,7 @@ function updateLaunch(o, dt) {             // thrown forward: covers 2/3 of the 
     }
   }
   if (hits.length) sendPunch(deliverHits(hits, new V3(o.x, o.y, o.z), 18, 'launch'));
-  if (u >= 1) { o.wl = null; o.spin.ry = 0; }
+  if (u >= 1 || stopped) { o.wl = null; o.spin.ry = 0; }
 }
 
 /* =====================================================================
@@ -3864,7 +4192,7 @@ function startSpace(o) {                                     // click: arms out,
 }
 function doSpaceWarp(o) {                                    // he steps through: gone from here, there a moment later
   gauntlet.cd[0] = STONE_CD[0];
-  const from = new V3(o.x, o.y, o.z), [x, z] = spaceDest(o), y = height(x, z), to = new V3(x, y, z);
+  const from = new V3(o.x, o.y, o.z), [x0, z0] = spaceDest(o), [x, z] = factoryPathEnd(o.x, o.z, x0, z0, o.y), y = FACTORY ? o.y : height(x, z), to = new V3(x, y, z);   // (in the Factory the portal can't take him through a wall: he comes out just in front of it, on the same floor)
   new ExplosionFx(new V3(from.x, from.y + 1.5, from.z), 2.0, rgb(90, 150, 255), false);
   o.x = x; o.y = y; o.z = z; o.vy = 0; o.grounded = true;
   o.camPos.set(o.x, o.y + 1.6, o.z);
@@ -5150,7 +5478,9 @@ function updatePlayer(o, dt) {
     const top = cy + ry * Math.sqrt(Math.max(0, 1 - d));
     if (o.y >= top - Player.STEP_UP) groundY = Math.max(groundY, top);
   }
+  if (FACTORY) groundY = Math.max(groundY, factoryGround(o, pr));   // crates, tables, the deck and the stairs
   if (o.wl && o.wl.stage === 'fly') updateLaunch(o, dt);
+  else if (o.vent) ventStep(o, dt);                          // blown through an air vent
   else if (o.uni) { o.y = groundY + uniAlt(o.uni.t); o.vy = 0; o.grounded = o.uni.t < 0.05 || o.uni.t >= UNI_T_END - 0.05; }   // Unibeam: his height follows the move's script
   else if (o.choked) {                                       // hanging in Homer's hands
     const r = remotes.get(o.choked.by);
@@ -5163,7 +5493,18 @@ function updatePlayer(o, dt) {
     else if (o.grounded && o.y - groundY < 0.4 && o.vy <= 0) { o.y = groundY; o.vy = 0; o.grounded = true; }
     else o.grounded = false;
   }
-  if (FACTORY && o.y > FACT_H - 4) { o.y = FACT_H - 4; if (o.vy > 0) o.vy = 0; }   // (the Factory has a ceiling: nobody flies through it)
+  if (FACTORY) {
+    const cl = factCeilAt(o.x, o.z, o.y) - 4;
+    if (o.y > cl && !o.vent) { o.y = cl; if (o.vy > 0) o.vy = 0; }       // (the Factory has a ceiling: nobody flies through it)
+    if (!o.vent) {                                            // air vents: step on one and you go flying (or dropping)
+      o.vent_cd = Math.max(0, (o.vent_cd || 0) - dt);
+      if (!o.vent_cd && !o.choked && !o.uni && !(o.wl && o.wl.stage === 'fly'))
+        for (const v of FACT_VENTS) if (Math.abs(o.y - v.y) < 1.2 && Math.hypot(o.x - v.x, o.z - v.z) < v.r) {
+          o.vent = { t: 0, dur: v.dur, arc: v.arc, x0: o.x, z0: o.z, cx: v.x, cz: v.z, y0: o.y, x1: v.to[0], z1: v.to[1], y1: v.to[2] };
+          break;
+        }
+    }
+  }
   if (o.grounded) o.djUsed = false;                        // landing refills Spider-Man's double jump
   if (o.roll) updateRoll(o, dt);
   o.root.position.set(o.x, o.y, o.z);
