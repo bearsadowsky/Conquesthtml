@@ -70,9 +70,9 @@ ARENA_PILLARS = [(math.cos((k + 0.5) / 6 * math.tau) * 17.0, math.sin((k + 0.5) 
 MAP_LIMIT = 280.0
 MAPS = ('plains', 'colosseum', 'factory')
 FACTORY_HALF = 120.0          # the Factory is 240 across; every spawn spot below is the middle of a room (the client's FACT_SPAWNS)
-FACTORY_SPAWNS = [(-81, -81), (-81, 81), (81, -81), (81, 81), (0, -93), (0, 93), (-93, 0), (93, 0),
-                  (-33, -57), (-33, 57), (33, -57), (33, 57), (-57, -33), (-57, 33), (57, -33), (57, 33),
-                  (-30, 0), (30, 0), (0, -30), (0, 30)]
+FACTORY_SPAWNS_LOW = [(-81, -81), (-81, 81), (81, -81), (81, 81), (0, 93)]   # the five first-floor spawn spots (the client's FACT_SPAWN_LOW)
+FACTORY_SPAWNS_UP = [(57, 57), (-57, -57), (0, -84)]                         # the three second-floor spawn spots (FACT_SPAWN_UP)
+FACTORY_SPAWNS = FACTORY_SPAWNS_LOW + FACTORY_SPAWNS_UP
 # what the victim's name is followed by when someone dies, by the cause the attacker's client reports
 DEATH_TEXT = {
     'burger': 'was a burger', 'bubble': 'popped', 'sword': 'was chopped', 'ship': 'went overboard',
@@ -203,6 +203,8 @@ class Game:
         self.cd_left = 0
         self.cd_task = None
         self.arena = 'plains'     # the map of this match: 'plains', 'colosseum' or 'factory' (decided by majority vote when the countdown ends)
+        self.slots = {}           # match start: player id -> a different start slot for everybody (so nobody starts on top of anybody)
+        self.recent_spawns = []   # (x, y, z, time, player id) of spawns handed out a moment ago, which the players' own positions don't show yet
         self.extreme = False      # this match is EXTREME: dying as Thanos sends you back to SpongeBob (decided by majority vote when the countdown ends)
 
     # ---------------------------------------------------------- sending
@@ -601,6 +603,8 @@ class Game:
                     attacker.fkills += 1
                 killer = attacker.id
             died = {'t': 'died', 'id': victim.id, 'killer': killer, 'text': text}
+            if room == 'gun' and self.phase == 'playing':       # the server picks where the victim comes back (so the killer's new spot, picked next, keeps away from it)
+                died['x'], died['z'] = self.random_spawn(victim)
             if sliver:
                 died['hp'] = SUICIDE_HP           # the client respawns with this much instead of a full bar
             await self.broadcast_room(room, died)
@@ -667,7 +671,8 @@ class Game:
                                  'ready': len(act), 'lv': {str(p.id): p.level for p in act},
                                  'xv': sum(1 for p in act if p.vote_extreme), 'ex': 1 if self.extreme else 0,
                                  'mv': sum(1 for p in act if p.vote_map == 'colosseum'),
-                                 'fv': sum(1 for p in act if p.vote_map == 'factory'), 'mp': self.arena})
+                                 'fv': sum(1 for p in act if p.vote_map == 'factory'), 'mp': self.arena,
+                                 'sl': {str(k): s for k, s in self.slots.items()} if self.phase in ('playing', 'ended') else {}})
 
     async def set_ready(self, player, extreme=False, map_vote='plains'):
         if player.ready or player.free:
@@ -748,42 +753,59 @@ class Game:
             p.kind = CHARACTERS[0]
             p.mk = p.md = 0
             p.refill()
+        order = [p.id for p in self.active()]
+        random.shuffle(order)
+        self.slots = {pid: i for i, pid in enumerate(order)}   # a different start spot for everybody
+        self.recent_spawns = []
         print('Game started')
         await self.send_gg()
 
     def random_spawn(self, player):
-        x, z = (player.id - 3) * 2.0, 0.0           # the player's spawn point (same as the client's SPAWN_X, 0)
-        others = [p for p in self.active() if p is not player]
-        if self.arena == 'factory':                 # the Factory: the room furthest from everyone else (a bit random), a little off its middle
-            best, best_d = FACTORY_SPAWNS[0], -1.0
+        x, y, z = self.pick_spawn(player)
+        self.recent_spawns.append((x, y, z, time.monotonic(), player.id))
+        return round(x, 2), round(z, 2)
+
+    def pick_spawn(self, player):
+        """A spot (x, y, z) as far as possible from everybody, counting the ones who have just been given a spawn too."""
+        now = time.monotonic()
+        self.recent_spawns = [r for r in self.recent_spawns if now - r[3] < 4.0]
+        pts = [(o.state[0], o.state[1], o.state[2]) for o in self.active() if o is not player]
+        pts += [(r[0], r[1], r[2]) for r in self.recent_spawns if r[4] != player.id]
+        far = lambda x, y, z: min((math.hypot(x - px, y - py, z - pz) for px, py, pz in pts), default=99.0)
+        if self.arena == 'factory':                 # the Factory: every spot with a few tries off its middle; the one furthest from everybody (a little random) wins
+            best, best_d = None, -1.0
             for sx, sz in FACTORY_SPAWNS:
-                d = min((math.hypot(sx - o.state[0], sz - o.state[2]) for o in others), default=99.0) + random.uniform(0, 25)
-                if d > best_d:
-                    best, best_d = (sx, sz), d
-            return round(best[0] + random.uniform(-2, 2), 2), round(best[1] + random.uniform(-2, 2), 2)
-        if self.arena == 'colosseum':               # the Colosseum: anywhere on the sand, as far from everyone else as a few tries allow, never inside a pillar
-            best, best_d = (0.0, 0.0), -1.0
-            for _ in range(16):
+                sy = 15.0 if (sx, sz) in FACTORY_SPAWNS_UP else 0.0
+                for _ in range(3):
+                    cx, cz = sx + random.uniform(-4, 4), sz + random.uniform(-4, 4)
+                    d = far(cx, sy, cz) + random.uniform(0, 8)
+                    if d > best_d:
+                        best, best_d = (cx, sy, cz), d
+            return best
+        if self.arena == 'colosseum':               # the Colosseum: anywhere on the sand, as far from everyone as a few tries allow, never inside a pillar
+            best, best_d = (0.0, 0.0, 0.0), -1.0
+            for _ in range(24):
                 ang = random.uniform(0, math.tau)
                 r = math.sqrt(random.uniform(0, 1)) * (ARENA_RADIUS - 3.0)
                 nx, nz = math.cos(ang) * r, math.sin(ang) * r
                 if any(math.hypot(nx - px, nz - pz) < 3.6 for px, pz in ARENA_PILLARS):
                     continue
-                d = min((math.hypot(nx - o.state[0], nz - o.state[2]) for o in others), default=99.0)
+                d = far(nx, 0.0, nz)
                 if d > best_d:
-                    best, best_d = (nx, nz), d
-            return round(best[0], 2), round(best[1], 2)
-        best = (x, z)
-        for _ in range(12):
+                    best, best_d = (nx, 0.0, nz), d
+            return best
+        x, z = (player.id - 3) * 2.0, 0.0           # the plains: the player's spawn point (same as the client's SPAWN_X, 0)
+        best, best_d = (x, 0.0, z), -1.0
+        for _ in range(16):
             ang = random.uniform(0, math.tau)
             r = math.sqrt(random.uniform(SPAWN_MIN ** 2, SPAWN_RADIUS ** 2))   # even spread over the circle
             nx, nz = x + math.cos(ang) * r, z + math.sin(ang) * r
             if abs(nx) > MAP_LIMIT or abs(nz) > MAP_LIMIT:
                 continue
-            best = (nx, nz)
-            if all(math.hypot(nx - o.state[0], nz - o.state[2]) > 4 for o in others):
-                break                              # not right on top of someone else
-        return round(best[0], 2), round(best[1], 2)
+            d = far(nx, 0.0, nz)
+            if d > best_d:
+                best, best_d = (nx, 0.0, nz), d
+        return best
 
     async def level_up(self, killer, cause=None):
         if killer.level >= LAST_LEVEL:            # that kill was made with the last character (Thanos)
