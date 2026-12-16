@@ -91,6 +91,8 @@
   #status { position: fixed; inset: 0; z-index: 9; display: flex; align-items: center; justify-content: center; text-align: center; padding: 0 4vw; background: #0d1426; color: #dbe4f5; font-size: calc(3 * var(--u)); line-height: 1.6; white-space: pre-wrap; }
   #online { position: absolute; left: max(1vw, calc(50% - 86 * var(--u))); top: calc(4 * var(--u)); background: rgba(0,0,0,.5); padding: calc(.6 * var(--u)) calc(1.2 * var(--u)); font-size: calc(2.25 * var(--u)); white-space: pre; }
   #online:empty { display: none; }
+  #minimap { position: absolute; right: max(1vw, calc(50% - 86 * var(--u))); top: calc(4 * var(--u)); width: calc(30 * var(--u)); height: calc(30 * var(--u)); border: calc(.3 * var(--u)) solid #aab6d0; background: #0a0c12; pointer-events: none; opacity: .94; }
+  #minimap.hidden { display: none; }
   #board { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 20; min-width: calc(60 * var(--u)); max-width: 92vw; padding: calc(2 * var(--u)) calc(3 * var(--u)); background: rgba(8, 15, 36, .88); border: calc(.3 * var(--u)) solid #ffd640; color: #fff; pointer-events: none; text-shadow: 0 1px 3px #000; }
   #winner { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 25; min-width: calc(64 * var(--u)); max-width: 92vw; padding: calc(2.4 * var(--u)) calc(4 * var(--u)); background: rgba(8, 15, 36, .93); border: calc(.4 * var(--u)) solid #ffd640; box-shadow: 0 0 calc(4 * var(--u)) rgba(255, 214, 64, .45); color: #fff; text-align: center; pointer-events: none; text-shadow: 0 1px 3px #000; }
   #winner h2 { margin: 0; font-size: calc(7 * var(--u)); letter-spacing: .08em; color: #ffd640; }
@@ -179,6 +181,7 @@
 
 <div id="hud" class="hidden">
   <div id="cross"><i></i><i></i><i></i><i></i><i></i></div>
+  <canvas id="minimap" class="hidden"></canvas>
   <div id="online"></div>
   <div id="msg"></div>
   <div id="gginfo"></div>
@@ -632,10 +635,15 @@ const factoryCeil = new Float32Array(FACT_N * FACT_N).fill(FACT_H);             
 const FACT_Y2 = 15, FACT_H2 = 11;                                                   // the SECOND FLOOR: its floor is the first floor's ceiling slab (y 15), and it is 11 high
 const factoryF2 = new Uint8Array(FACT_N * FACT_N);                                  // 1 = open floor on the second floor
 const factoryHole = new Uint8Array(FACT_N * FACT_N);                                // 1 = an open hatch: a hole through both floors; 2 = an air shaft: a hole in the first floor's ceiling only (the vent above it is a grate)
-const FACT_F2TINT = [];                                                             // floor colours of the second floor's rooms [rect, colour]
+const FACT_F2TINT = [], FACT_F2ROOMS = [];                                          // (the second floor's rooms for the signs and the minimap: {rect, name, acc})
+const FACT_COMPASS = (x, z) => ['E', 'NE', 'N', 'NW', 'W', 'SW', 'S', 'SE'][Math.round(Math.atan2(z, x) / (Math.PI / 4) + 8) % 8];   // +z is north, +x east (what you face at the start)
+//                                                             // floor colours of the second floor's rooms [rect, colour]
 const factoryLedge = new Uint8Array(FACT_N * FACT_N);                               // the doorway through the central room's wall onto the second floor (a standable ledge)
 const FACT_STAIRS = [], FACT_STEPVIS = [], FACT_VENTS = [];                         // stairs {x0, x1, zLow, run, rise, n}; their drawn steps; air vents {x, z, y, r, to, dur, arc, kind}
 const factoryRoom = new Int16Array(FACT_N * FACT_N);                                // which room a cell is in (0 = a hall, a tunnel or a wall)
+const FACT_SPAWN_LOW = [[-81, -81], [-81, 81], [81, -81], [81, 81], [0, 93]];        // the five places you can appear on the first floor (middles of rooms; the server has the same list)
+const FACT_SPAWN_UP = [[57, 57], [-57, -57], [0, -84]];                            // ...and the three on the second floor (two corner rooms and a side room)
+const factorySpawnY = (x, z) => FACTORY && FACT_SPAWN_UP.some(p => Math.hypot(p[0] - x, p[1] - z) < 6) ? FACT_Y2 : 0;   // a spawn spot near one of the top ones is upstairs
 const FACT_SPAWNS = [];                                                             // [x, z] spawn spots: the middle of the rooms
 const FACT_ROOMS = [], FACT_PROPS = [], FACT_DECO = [];                             // rooms {id, rect, theme, floor, wall, acc}; solid props {x, z, w, d, h, col}; flat decorations {x, z, w, d, y, h, col}
 const FACT_THEME = {                                                                // [floor colour, wall tint, accent colour] of every kind of room
@@ -698,10 +706,10 @@ const FACT_SIDE = [                                                             
       if (ix >= 0 && iz >= 0 && ix < N && iz < N && factoryRoom[iz * N + ix] === 1) factoryTop[c] = FACT_HUB_H;
     }
   }
-  for (const [r, col] of [[[24, 24, 56, 27], [66, 74, 104]], [[24, 53, 56, 56], [66, 74, 104]], [[24, 27, 27, 53], [66, 74, 104]], [[53, 27, 56, 53], [66, 74, 104]],   // the SECOND FLOOR: a ring tunnel round the central room...
-                           [[38, 15, 42, 24], [58, 64, 92]], [[32, 9, 48, 15], [88, 66, 108]],                          // ...a tunnel out to a room on each side...
-                           [[17, 17, 25, 25], [58, 92, 96]]])                                                            // ...and a small room in every corner
-    for (const q of images(r)) { fill2(q); FACT_F2TINT.push([q, col]); }
+  for (const [r, col, kind, acc] of [[[24, 24, 56, 27], [66, 74, 104], 'RING', [120, 150, 255]], [[24, 53, 56, 56], [66, 74, 104], 'RING', [120, 150, 255]], [[24, 27, 27, 53], [66, 74, 104], 'RING', [120, 150, 255]], [[53, 27, 56, 53], [66, 74, 104], 'RING', [120, 150, 255]],   // the SECOND FLOOR: a ring tunnel round the central room...
+                           [[38, 15, 42, 24], [58, 64, 92], 'SPUR', [150, 190, 255]], [[32, 9, 48, 15], [88, 66, 108], 'SIDE ROOM', [225, 150, 255]],                          // ...a tunnel out to a room on each side...
+                           [[17, 17, 25, 25], [58, 92, 96], 'CORNER', [110, 235, 225]]])                                                            // ...and a small room in every corner
+    for (const q of images(r)) { fill2(q); FACT_F2TINT.push([q, col]); FACT_F2ROOMS.push({ rect: q, name: kind + ' ' + FACT_COMPASS((q[0] + q[2]) / 2 - N / 2, (q[1] + q[3]) / 2 - N / 2), acc }); }
   for (let x = 44; x <= 46; x++) { factoryTop[27 * N + x] = FACT_Y2; factoryLedge[27 * N + x] = 1; }   // a doorway in the central room's north wall: its sill is the floor of the second floor
   let openCells = 0; for (let i = 0; i < N * N; i++) if (!factoryTop[i]) openCells++;
   const s0 = FACT_SPAWNS[0], start = Math.floor(s0[1] / C + N / 2) * N + Math.floor(s0[0] / C + N / 2), seen = new Uint8Array(N * N), stack = new Int32Array(N * N);
@@ -881,8 +889,8 @@ function factoryGround(o, r) {                               // the height of th
   if (o.y >= FACT_Y2 - FACT_STEP && ix >= 0 && iz >= 0 && ix < FACT_N && iz < FACT_N && factoryF2[iz * FACT_N + ix] && factoryHole[iz * FACT_N + ix] !== 1) g = Math.max(g, FACT_Y2);   // the second floor (not over an open hatch)
   return g;
 }
-function factoryPathEnd(x0, z0, x1, z1, y) {                 // moved in a straight line from (x0, z0) to (x1, z1) at height y: where do you end up? (stopped by walls, props and the stairs; anywhere else just the end)
-  if (!FACTORY) return [x1, z1];
+function factoryPathEnd(x0, z0, x1, z1, y, arena = false) {                 // moved in a straight line from (x0, z0) to (x1, z1) at height y: where do you end up? (stopped by walls, props and the stairs; anywhere else just the end)
+  if (!FACTORY && !(arena && ARENA)) return [x1, z1];     // (the Colosseum's pillars only stop what asks for it: web launch)
   const dx = x1 - x0, dz = z1 - z0, len = Math.hypot(dx, dz);
   if (len < 1e-6) return [x1, z1];
   const q = { x: x0, y: y + 0.6, z: z0 };
@@ -890,7 +898,7 @@ function factoryPathEnd(x0, z0, x1, z1, y) {                 // moved in a strai
   for (let t = 0.5; ; t += 0.5) {
     const d = Math.min(t, len);
     q.x = x0 + dx / len * d; q.z = z0 + dz / len * d;
-    if (factoryHit(q, 0.4)) break;
+    if (pillarAt(q, 0.4)) break;
     lx = q.x; lz = q.z;
     if (d >= len) break;
   }
@@ -1021,22 +1029,61 @@ function factoryPush(o, r) {                                 // shove a walking 
     });
     fm.frustumCulled = false; factoryGroup.add(fm);
     const NAMES = { hub: 'CENTRAL HALL', conveyor: 'CONVEYORS', crates: 'CRATE STORE', tanks: 'TANK ROOM', console: 'CONTROL ROOM', furnace: 'FURNACE', cold: 'COLD STORE', generator: 'GENERATOR', assembly: 'ASSEMBLY' };
-    const sideN = {};
-    for (const R of FACT_ROOMS) {
-      const A = R.acc, nm = NAMES[R.theme] || (R.theme || 'ROOM').toUpperCase(), tag = R.theme === 'hub' ? '' : ' ' + R.id;
+    const sign = (text, A, x, y, z, w, h) => {
       const cv = document.createElement('canvas'); cv.width = 512; cv.height = 128; const g = cv.getContext('2d');
       g.fillStyle = 'rgba(10,10,14,0.82)'; g.fillRect(0, 0, 512, 128);
       g.fillStyle = `rgb(${A[0]},${A[1]},${A[2]})`; g.fillRect(0, 0, 512, 14); g.fillRect(0, 114, 512, 14);
       g.font = 'bold 64px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText(nm + tag, 256, 66, 490);
-      const tex = new THREE.CanvasTexture(cv);
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: true, fog: false }));
+      g.fillText(text, 256, 66, 490);
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), depthTest: true, fog: false }));
+      sp.scale.set(w, h, 1); sp.position.set(x, y, z); factoryGroup.add(sp);
+    };
+    for (const R of FACT_F2ROOMS) sign(R.name, R.acc, ((R.rect[0] + R.rect[2]) / 2 - N / 2) * C, FACT_Y2 + 7.5, ((R.rect[1] + R.rect[3]) / 2 - N / 2) * C, 14, 3.5);   // the second floor's signs
+    for (const R of FACT_ROOMS) {
+      const A = R.acc, nm = NAMES[R.theme] || (R.theme || 'ROOM').toUpperCase(), tag = R.theme === 'hub' ? '' : ' ' + R.id;
       const cx = ((R.rect[0] + R.rect[2]) / 2 - N / 2) * C, cz = ((R.rect[1] + R.rect[3]) / 2 - N / 2) * C, big = R.theme === 'hub';
-      sp.scale.set(big ? 36 : 18, big ? 9 : 4.5, 1); sp.position.set(cx, big ? 24 : 10.5, cz); factoryGroup.add(sp);
+      sign(nm + tag, A, cx, big ? 24 : 10.5, cz, big ? 36 : 18, big ? 9 : 4.5);
       if (!big) {                                            // a lamp slab on the ceiling in the room's colour
         const w = (R.rect[2] - R.rect[0]) * C * 0.6, d = (R.rect[3] - R.rect[1]) * C * 0.6;
         const m = new THREE.Mesh(GEO_B, getMat(rgb(A[0], A[1], A[2]))); m.scale.set(w, 0.15, d); m.position.set(cx, FACT_H - 0.1, cz); factoryGroup.add(m);
       }
+    }
+  }
+  // ---- a little decor and gentle lighting: ceiling lamps with soft pools of light, pipes overhead, door-mat colours at the room doors ----
+  {
+    const open1 = c => !factorySolid[c] && !factoryRoom[c];                                  // a hall / tunnel cell on the first floor
+    const hash = (x, z) => ((x * 73856093) ^ (z * 19349663)) >>> 0;
+    const lamps = [], pipes = [], mats = [];
+    for (let z = 1; z < N - 1; z++) for (let x = 1; x < N - 1; x++) {
+      const c = z * N + x, h = hash(x, z) % 11, wx = (x + 0.5 - N / 2) * C, wz = (z + 0.5 - N / 2) * C;
+      if (factoryHole[c]) continue;
+      if (open1(c)) {
+        if (h === 0) lamps.push([wx, FACT_H - 0.08, wz, 0.1]);
+        if (z % 6 === 1 && open1(c + 1) && open1(c - 1)) pipes.push([wx, FACT_H - 1.3, wz, C + 0.02, 0.3, 0.3, 0]);   // pipes along the ceiling, both ways
+        else if (x % 6 === 1 && open1(c + N) && open1(c - N)) pipes.push([wx, FACT_H - 1.3, wz, 0.3, 0.3, C + 0.02, 0]);
+        let near = 0;                                                                         // next to a room: a door mat in that room's colour
+        for (const d of [c + 1, c - 1, c + N, c - N]) if (factoryRoom[d]) near = factoryRoom[d];
+        if (near) mats.push([wx, wz, FACT_ROOMS[near - 1].acc]);
+      }
+      if (factoryF2[c] && h === 3) lamps.push([wx, FACT_Y2 + FACT_H2 - 0.08, wz, FACT_Y2 + 0.03]);   // the second floor's lamps
+    }
+    for (const [lx, lz] of [[-24, -24], [-24, 0], [-24, 24], [0, -24], [0, 24], [24, -24], [24, 0], [24, 24], [0, 0]]) lamps.push([lx, FACT_HUB_H - 0.1, lz, 0.1, 1]);   // the central room: a grid of big lamps
+    const inst = (n, mat) => { const m = new THREE.InstancedMesh(GEO_B, mat, n); m.frustumCulled = false; factoryGroup.add(m); return m; };
+    const lampM = inst(lamps.length, new THREE.MeshBasicMaterial({ color: rgb(255, 246, 214), side: THREE.DoubleSide }));
+    const poolM = inst(lamps.length, new THREE.MeshBasicMaterial({ color: rgb(255, 226, 150), transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide }));
+    lamps.forEach(([x, y, z, fy, big], i) => {
+      lampM.setMatrixAt(i, tmpM.makeScale(big ? 5 : 1.6, 0.14, big ? 5 : 0.8).setPosition(x, y, z));
+      poolM.setMatrixAt(i, tmpM.makeScale(big ? 15 : 5.2, 0.02, big ? 15 : 5.2).setPosition(x, fy + 0.02, z));   // (a soft square of light on the floor under it)
+    });
+    const pipeM = inst(pipes.length, new THREE.MeshBasicMaterial({ color: rgb(88, 96, 112), side: THREE.DoubleSide }));
+    pipes.forEach(([x, y, z, sx, sy, sz], i) => pipeM.setMatrixAt(i, tmpM.makeScale(sx, sy, sz).setPosition(x, y, z)));
+    const matM = inst(mats.length, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    mats.forEach(([x, z, A], i) => { matM.setMatrixAt(i, tmpM.makeScale(C * 0.94, 0.04, C * 0.94).setPosition(x, 0.07, z)); matM.setColorAt(i, tmpC.setRGB(A[0] / 255 * 0.55, A[1] / 255 * 0.55, A[2] / 255 * 0.55)); });
+    for (const R of FACT_ROOMS) {                                                             // a soft pool of the room's colour under its ceiling lamp
+      if (R.theme === 'hub') continue;
+      const A = R.acc, w = (R.rect[2] - R.rect[0]) * C * 0.6, d = (R.rect[3] - R.rect[1]) * C * 0.6;
+      const m = new THREE.Mesh(GEO_B, new THREE.MeshBasicMaterial({ color: rgb(A[0], A[1], A[2]), transparent: true, opacity: 0.14, depthWrite: false, side: THREE.DoubleSide }));
+      m.scale.set(w, 0.02, d); m.position.set(((R.rect[0] + R.rect[2]) / 2 - N / 2) * C, 0.09, ((R.rect[1] + R.rect[3]) / 2 - N / 2) * C); factoryGroup.add(m);
     }
   }
 }
@@ -1051,17 +1098,17 @@ function applyMap(name) {                                 // 'plains' or 'coloss
   LIM = ARENA ? ARENA_R : LOBBY ? BOX_HALF - 1.5 : FACTORY ? FACT_HALF - 1.1 : 285;
   bushLumps.length = 0; bushLumps.push(...(ARENA ? arenaLumps : LOBBY || FACTORY ? [] : plainsLumps));
 }
-function arenaSpawn(id) {                                 // match start in the Colosseum: everybody on a ring, facing the middle
-  const a = ((id - 1) % 5) / 5 * Math.PI * 2 + 0.35, r = ARENA_R * 0.7;
+function arenaSpawn(slot, n = 5) {                        // match start in the Colosseum: everybody on a ring (evenly spaced round it), facing the middle
+  const a = (slot % n) / n * Math.PI * 2 + 0.35, r = ARENA_R * 0.7;
   return [Math.cos(a) * r, Math.sin(a) * r];
 }
-function factorySpawn(id) {                               // match start in the Factory: everybody in a different corner room (then the end rooms)
-  const s = FACT_SPAWNS[(id - 1) % FACT_SPAWNS.length];
-  return [s[0], s[1]];
+function factorySpawn(slot) {                               // match start in the Factory: everybody in a different corner room (then the end rooms)
+  const all = [FACT_SPAWN_LOW[0], FACT_SPAWN_UP[0], FACT_SPAWN_LOW[1], FACT_SPAWN_UP[1], FACT_SPAWN_LOW[2], FACT_SPAWN_UP[2], FACT_SPAWN_LOW[3], FACT_SPAWN_LOW[4]], s = all[slot % all.length], k = Math.floor(slot / all.length) * 5;   // (match start: everybody on a different spot, the top ones among them; more than eight players share a room, a few steps apart)
+  return [s[0] + k, s[1] + k];
 }
 function teleportMe(x, z, face = true) {
   if (!me) return;
-  me.x = clamp(x, -LIM, LIM); me.z = clamp(z, -LIM, LIM); me.y = height(me.x, me.z); me.vy = 0; me.grounded = true; me.vent = null;
+  me.x = clamp(x, -LIM, LIM); me.z = clamp(z, -LIM, LIM); me.y = FACTORY ? factorySpawnY(me.x, me.z) : height(me.x, me.z); me.vy = 0; me.grounded = true; me.vent = null;
   if (face) me.yaw = Math.atan2(-me.x, -me.z) / D2R;
   me.root.position.set(me.x, me.y, me.z); me.camPos.set(me.x, me.y + 1.6, me.z);
 }
@@ -1193,7 +1240,7 @@ const WEB_COOLDOWN = 17.0 * CD, WEB_SPEED = 48, WEB_RANGE = 70;
 // Iron Man's repulsor: a white-blue bolt, 1.1x the straw's range, crossing it in 0.1 s; 1/4 of a 100 hp bar; a click charges for 1 s (the palm glows brighter), then fires; 0.5 s before the next charge can start
 const REPULSOR_RANGE = 48.4 * 0.7 * 1.1 * 1.75, REPULSOR_TIME = 0.1, REPULSOR_SPEED = REPULSOR_RANGE / REPULSOR_TIME, REPULSOR_DAMAGE = 100 / 4, REPULSOR_COOLDOWN = 0.5 * CD, REPULSOR_CHARGE = 1.0, REPULSOR_SIZE = 1.8,   // REPULSOR_SIZE scales the look of the beam and the charge glow (not the hitbox)
   REPULSOR_PUSH = 5;
-const STRAW_RANGE = 48.4 * 0.7, STRAW_SPEED = 55, STRAW_DAMAGE = 16.8 * 2 / 3 * 2 / 3, STRAW_PUSH = 6, STRAW_GAP = 0.06, STRAW_COOLDOWN = 1.0 / 1.5, STRAW_GRAV = 22;   // Kool-Aid Man's pink straw: 3-shot burst, flies 2x the shockwave's range (48.4) and then drops
+const STRAW_RANGE = 48.4 * 0.7, STRAW_SPEED = 55, STRAW_DAMAGE = 16.8 * 2 / 3 * 2 / 3, STRAW_PUSH = 6, STRAW_GAP = 0.06 / 1.7, STRAW_COOLDOWN = 1.0 / 1.5 / 1.7, STRAW_GRAV = 22;   // Kool-Aid Man's pink straw: 3-shot burst, flies 2x the shockwave's range (48.4) and then drops
 const SLAM_DAMAGE = 90 * 0.8, SLAM_RANGE = 44 * 1.1 / 2, SLAM_SPEED = 22 / 2, SLAM_HEIGHT = 0.8, SLAM_PUSH = 18, SLAM_COOLDOWN = 15.0 * CD, HEADBUTT_DAMAGE = 25;   // Kool-Aid Man: shockwave = 90 dmg (leaves a full-health target on 1/10), 1.1x its range, knee-high so you can jump it
 const SKEL_MOVE_MULT = 1.7, SKEL_ATTACK_MULT = 1.875, SKEL_JUMP_MULT = 1.3;
 const BUBBLE_SLOW_RADIUS = 12.0;   // other players this close to a SpongeBob holding the bubble launcher move at half speed
@@ -2605,7 +2652,7 @@ function playerDamage(amount) {
   if (me.hp <= 0) { statOf(myId()).deaths++; me.hp = me.max_hp; respawnPlayer(); showMsg('You got flattened! Respawning...'); }
   me.bar.set(me.hp / me.max_hp);
 }
-function respawnPlayer() {
+function respawnPlayer(sx, sz) {                          // (online gun game: the server says where; otherwise we pick)
   const o = me;
   gauntlet.hist.length = 0; gauntlet.cast = null; gauntlet.pow = null; setPowerOrb(o.rig.power_orb, null); gauntlet.soul = null; setSoulOrb(o.rig.soul_orb, null); o.soul = null; gauntlet.space = null; o.space_t = null; setSpaceOrb(o.rig.space_orb, null); gauntlet.rea = null; setRealityOrb(o.rig.reality_orb, null); o.duck_t = 0; gauntlet.mind = null; setMindOrb(o.rig.mind_orb, null); endMindBeam(o); o.mind_t = 0; setTimeMistScreen(0);      // a new life: nothing to rewind to, no rewind in progress
   o.wl = null; dropAnchorWebs(o); clearWeb(o);
@@ -2614,6 +2661,7 @@ function respawnPlayer() {
   o.fp_left = 0;
   o.web_t = 0;
   o.vent = null; o.vent_cd = 1;
+  let spawnY = null;
   if (ARENA) {                                             // Colosseum: anywhere on the sand, away from the other players, never inside a pillar
     let best = [0, 0], bd = -1;
     for (let i = 0; i < 14; i++) {
@@ -2624,17 +2672,20 @@ function respawnPlayer() {
     }
     o.x = best[0]; o.z = best[1];
   } else if (FACTORY) {                                    // Factory: the room that is furthest from everyone else (a bit random), never inside a wall
-    let best = FACT_SPAWNS[0], bd = -1;
-    for (const sp of FACT_SPAWNS) {
-      let d = 999; for (const rm of remotes.values()) if (!rm.ghost) d = Math.min(d, Math.hypot(sp[0] - rm.x, sp[1] - rm.z));
-      d += Math.random() * 25; if (d > bd) { bd = d; best = sp; }
+    let best = FACT_SPAWN_LOW[0], bd = -1;
+    let bx = best[0], bz = best[1];
+    for (const sp of [...FACT_SPAWN_LOW, ...FACT_SPAWN_UP]) for (let k = 0; k < 3; k++) {
+      const cx = sp[0] + uni(-4, 4), cz = sp[1] + uni(-4, 4), cy = factorySpawnY(sp[0], sp[1]);
+      let d = 999; for (const rm of remotes.values()) if (!rm.ghost) d = Math.min(d, Math.hypot(cx - rm.x, cy - rm.y, cz - rm.z));
+      d += Math.random() * 8; if (d > bd) { bd = d; bx = cx; bz = cz; best = sp; }
     }
-    o.x = best[0] + uni(-2, 2); o.z = best[1] + uni(-2, 2);
+    o.x = bx; o.z = bz; spawnY = factorySpawnY(best[0], best[1]);
   } else {
     const sa = Math.random() * Math.PI * 2, sr = Math.sqrt(Math.random()) * 10;     // respawn anywhere within 10 tiles of the spawn point
     o.x = SPAWN_X + Math.cos(sa) * sr; o.z = Math.sin(sa) * sr;
   }
-  o.y = height(o.x, o.z); o.vy = 0;
+  if (typeof sx === 'number' && typeof sz === 'number') { o.x = sx; o.z = sz; spawnY = FACTORY ? factorySpawnY(sx, sz) : null; }
+  o.y = spawnY ?? height(o.x, o.z); o.vy = 0;
   o.camPos.set(o.x, o.y + 1.6, o.z);
   if (o.kind === 'spiderman') { o.spin.ry = 0; o.body.rx = 0; }
   if (o.kind === 'potato') { if (o.rkt) o.rkt.cancelled = true; o.rkt = null; o.rk_cd = 0; o.left_arm.visible = true; potatoRollReset(o); }   // the arm is back on when he respawns; a roll in progress is over
@@ -3661,7 +3712,17 @@ class Dog {
     const fwd = new V3(Math.sin(a), 0, Math.cos(a)), right = new V3(Math.cos(a), 0, -Math.sin(a));
     return new V3(o.x, o.y, o.z).addScaledVector(right, 1.3).addScaledVector(fwd, -0.3);
   }
-  snapToSide() { const s = this.sideSpot(); this.x = s.x; this.z = s.z; this.y = height(this.x, this.z); this.ry = this.owner.body.ry; }
+  settle() {                                              // keep the dog out of the walls / pillars and on the floor he is over
+    const R = 0.4;
+    if (FACTORY) {
+      const p = { x: this.x, y: this.y, z: this.z }; factoryPush(p, R); this.x = p.x; this.z = p.z;
+      this.y = factoryGround({ x: this.x, y: this.y, z: this.z }, R);
+    } else {
+      if (ARENA) for (const l of arenaLumps) { const dx = this.x - l[0], dz = this.z - l[2], d = Math.hypot(dx, dz), m = l[3] + R; if (d < m) { const k = d > 1e-6 ? m / d : 0; this.x = d > 1e-6 ? l[0] + dx * k : l[0] + m; this.z = d > 1e-6 ? l[2] + dz * k : l[2]; } }
+      this.y = height(this.x, this.z);
+    }
+  }
+  snapToSide() { const s = this.sideSpot(); this.x = s.x; this.z = s.z; this.y = FACTORY ? this.owner.y : height(this.x, this.z); this.ry = this.owner.body.ry; this.settle(); }
   nearestEnemy() {
     let best = null, bd = 1e9;
     for (const v of allVictims()) {
@@ -3726,7 +3787,7 @@ class Dog {
       if (dist < 1.0) this.state = 'follow';
     } else if (this.state === 'follow') {
       const dist = Math.hypot(spot.x - this.x, spot.z - this.z);
-      if (dist > 25) this.snapToSide();
+      if (dist > 25 || (FACTORY && Math.abs(o.y - this.y) > 6)) this.snapToSide();     // (too far, or left behind on another floor)
       else {
         const sp = Math.min(DOG_FOLLOW_SPEED, 2.0 + dist * 5.0);
         const [, mv] = this.moveToward(spot.x, spot.z, sp, dt, 0.15);
@@ -3734,7 +3795,7 @@ class Dog {
         if (!mv) this.ry += wrap(o.body.ry - this.ry) * Math.min(1, 6 * dt);
       }
     }
-    this.y = height(this.x, this.z);
+    this.settle();
     if (moving) {
       this.walk_t += dt * (10 + speed * 0.6);
       const sw = Math.sin(this.walk_t);
@@ -3764,7 +3825,7 @@ class PuppetDog extends Dog {      // another player's dog: their game runs the 
     const k = Math.min(1, 15 * dt);
     this.x = lerp(this.x, this.goal.x, k); this.z = lerp(this.z, this.goal.z, k);
     this.ry += wrap(this.goal_ry - this.ry) * k;
-    this.y = height(this.x, this.z);
+    this.y = FACTORY ? (this.owner.y > 8 ? FACT_Y2 : 0) : height(this.x, this.z);
     const speed = Math.hypot(this.x - this.prev.x, this.z - this.prev.z) / dt;
     this.prev.set(this.x, 0, this.z);
     if (speed > 1.0) {
@@ -3822,8 +3883,8 @@ function updateLaunch(o, dt) {             // thrown forward: covers 2/3 of the 
   const w = o.wl; w.t += dt;
   const u = Math.min(1, w.t / WEBLAUNCH_FLY_TIME), e = 1 - (1 - u) ** 2;
   const p = w.start.clone().addScaledVector(w.dir, WEBLAUNCH_DIST * e);
-  const [ex, ez] = factoryPathEnd(o.x, o.z, clamp(p.x, -LIM, LIM), clamp(p.z, -LIM, LIM), w.start.y);   // (in the Factory a wall stops the flight)
-  const stopped = FACTORY && Math.hypot(ex - clamp(p.x, -LIM, LIM), ez - clamp(p.z, -LIM, LIM)) > 0.01;
+  const [ex, ez] = factoryPathEnd(o.x, o.z, clamp(p.x, -LIM, LIM), clamp(p.z, -LIM, LIM), w.start.y, true);   // (in the Factory a wall stops the flight)
+  const stopped = (FACTORY || ARENA) && Math.hypot(ex - clamp(p.x, -LIM, LIM), ez - clamp(p.z, -LIM, LIM)) > 0.01;
   o.x = ex; o.z = ez;
   o.y = (FACTORY ? w.start.y : height(o.x, o.z)) + 1.3 * Math.sin(Math.PI * u);
   o.vy = 0; o.grounded = false;
@@ -4836,7 +4897,7 @@ function setWeapon(o, w, force = false) {
   if (o.weapon !== w) {
     if (w === 'pistol') o.draw_t = 3.0;                                                   // Wick's pistol: 3 s before you can use it after swapping to it
     else if (w === 'straw') o.draw_t = 1.0;                                               // Kool-Aid Man's straw: 1 s wind-up after swapping to it
-    if (o.weapon === 'pistol' || o.weapon === 'straw') o.nosprint_t = 3.0;                // ...and swapping off them (jab / headbutt / whistle / butt slam): no sprinting for 3 s
+    if (o.weapon === 'pistol') o.nosprint_t = 3.0;                // ...and swapping off the pistol (jab / headbutt / whistle / butt slam): no sprinting for 3 s (the straw has no such lock)
   }
   o.weapon = w; o.punch_t = null; o.hud_label = '';
   if (o.kind === 'jack') { o.rig.sword.visible = w === 'sword'; o.rig.compass.visible = w === 'compass'; o.rig.medallion.visible = w === 'medallion'; }
@@ -4960,7 +5021,7 @@ function startRepulsorCharge(o) {
 }
 function fireRepulsor(o) {
   if (o.repulsor_cd > 0 || o.punch_t !== null) return;
-  o.repulsor_cd = REPULSOR_COOLDOWN; o.rep_recoil = 1.0;
+  o.repulsor_cd = REPULSOR_COOLDOWN; o.rep_recoil = 1.0; o.nosprint_t = Math.max(o.nosprint_t || 0, 1.0);   // (no sprinting for 1 s after a shot)
   const start = authorPos(o.palm);
   const dir = aimPoint(45).sub(start).normalize();
   new RepulsorBolt(start, dir, o);
@@ -6396,7 +6457,7 @@ function handleNet(m) {
   else if (t === 'died') {
     showMsg(m.text, 2.5);
     { const dr = remotes.get(m.id); if (dr && dr.uni) endUnibeam(dr); }   // an Iron Man who dies mid-Unibeam stops firing on everyone's screen
-    if (m.id === NET.my_id && me) { respawnPlayer(); if (typeof m.hp === 'number') { me.hp = m.hp; me.bar.set(me.hp / me.max_hp); } }   // (a suicide in the gun game: only a sliver of health)
+    if (m.id === NET.my_id && me) { respawnPlayer(m.x, m.z); if (typeof m.hp === 'number') { me.hp = m.hp; me.bar.set(me.hp / me.max_hp); } }   // (a suicide in the gun game: only a sliver of health)
     if (me && me.chk && me.chk.v && me.chk.v.pid === m.id) me.chk.vdead = true;   // the player Homer was choking died: let go
   } else if (t === 'choked') {                       // Homer grabbed us (on=1) or let go (on=0)
     if (m.id === NET.my_id && me) {
@@ -6522,8 +6583,9 @@ function ggState(m) {
     const want = !live ? 'lobby' : (m.mp === 'colosseum' || m.mp === 'factory') ? m.mp : 'plains';   // waiting = the white box; the match = whatever won the vote
     if (want !== currentMap) {
       applyMap(want);
-      if (want === 'colosseum') { const [sx, sz] = arenaSpawn(NET.my_id); teleportMe(sx, sz); showMsg('THE COLOSSEUM', 2.5); }
-      else if (want === 'factory') { const [sx, sz] = factorySpawn(NET.my_id); teleportMe(sx, sz); showMsg('THE FACTORY', 2.5); }
+      const slot = m.sl && m.sl[NET.my_id] !== undefined ? m.sl[NET.my_id] : NET.my_id - 1, slots = Math.max(5, Object.keys(m.sl || {}).length);   // (the server gives everybody their own start slot)
+      if (want === 'colosseum') { const [sx, sz] = arenaSpawn(slot, slots); teleportMe(sx, sz); showMsg('THE COLOSSEUM', 2.5); }
+      else if (want === 'factory') { const [sx, sz] = factorySpawn(slot); teleportMe(sx, sz); showMsg('THE FACTORY', 2.5); }
       else teleportMe(SPAWN_X, 0, false);
     }
   }
@@ -6613,13 +6675,15 @@ function startGame(free = false) {
   document.getElementById('menu').classList.add('hidden');
   document.getElementById('hud').classList.remove('hidden');
   menuGroup.visible = false;
-  applyMap(!NET && (QS.get('map') === 'colosseum' || QS.get('map') === 'factory') ? QS.get('map') : 'plains');   // (free play, the lobby and solo are on the plains; ?map=colosseum / ?map=factory previews that map in solo)
+  applyMap((free || !NET) && mapVote !== 'plains' ? mapVote : !NET && (QS.get('map') === 'colosseum' || QS.get('map') === 'factory') ? QS.get('map') : 'plains');   // (free play uses the MAP button on the menu)
+    // (free play, the lobby and solo are on the plains; ?map=colosseum / ?map=factory previews that map in solo)
   me = makePlayer(NET && !free ? GUN_ORDER[0] : selected);   // online gun game: everyone starts as the first fighter; free play and solo: whoever you picked                           // a brand-new player: full health, every cooldown ready
   Object.assign(me, { x: ghostPos.x, y: ghostPos.y, z: ghostPos.z, yaw: ghostPos.yaw });
   me.body.ry = ghostPos.ry; me.root.position.set(me.x, me.y, me.z); me.camPos.set(me.x, me.y + 1.6, me.z);
+  if ((free || !NET) && (ARENA || FACTORY)) { const pid = NET ? Math.floor(Math.random() * 8) : 0, [sx, sz] = ARENA ? arenaSpawn(pid, 8) : factorySpawn(pid); teleportMe(sx, sz, false); showMsg(ARENA ? 'THE COLOSSEUM' : 'THE FACTORY', 2.5); }   // free play on another map: start on a spawn there
   if (NET) NET.send({ t: 'reset' });                   // ask the server to refill our health too
   if (NET) {                                          // the server decides where the dummies stand (free play only)
-    if (free) NET.welcome.targets.forEach(([tx, tz], i) => targets.push(new Target(tx, tz, i)));   // dummies only in free play: the gun game is players only
+    if (free && !ARENA && !FACTORY) NET.welcome.targets.forEach(([tx, tz], i) => targets.push(new Target(tx, tz, i)));   // dummies only in free play: the gun game is players only
     initNetState();
     // (other players' models appear with their first snapshot, so only people in our room show up)
     for (const i of netDeadTargets) if (i < targets.length) targets[i].netHit(0, 0, 0);
@@ -6636,9 +6700,13 @@ function startGame(free = false) {
       NET.send({ t: 'ready', ex: extremeVote ? 1 : 0, mp: mapVote });   // I clicked Play (and whether I want EXTREME / the Colosseum)
     }
   } else {
-    for (let i = 0; i < 8; i++) {                     // eight target dummies in a ring around the spawn
-      const ang = i / 8 * Math.PI * 2 + uni(-0.2, 0.2), r = uni(18, 45);
-      targets.push(new Target(Math.cos(ang) * r, Math.sin(ang) * r, i));
+    if (FACTORY) {                                    // solo in the Factory: dummies in eight of the rooms (never the one you start in)
+      const spots = FACT_SPAWNS.filter(p => Math.hypot(p[0] - me.x, p[1] - me.z) > 25).sort(() => Math.random() - 0.5);
+      for (let i = 0; i < 8 && i < spots.length; i++) targets.push(new Target(spots[i][0], spots[i][1], i));
+    } else for (let i = 0; i < 8; i++) {              // eight target dummies in a ring around the spawn (in the Colosseum: inside the walls and clear of the pillars)
+      let x, z, tries = 0;
+      do { const ang = i / 8 * Math.PI * 2 + uni(-0.2, 0.2), r = ARENA ? uni(10, 30) : uni(18, 45); x = Math.cos(ang) * r; z = Math.sin(ang) * r; } while (ARENA && pillarAt({ x, y: 0.5, z }, 1.5) && ++tries < 20);
+      targets.push(new Target(x, z, i));
     }
   }
   hFov = 75; applyFov();
@@ -6679,10 +6747,12 @@ document.getElementById('play').addEventListener('click', () => startGame());
 document.getElementById('free').addEventListener('click', () => startGame(true));
 if (NET) {
   document.getElementById('right').classList.add('online');
-  extremeBtn.style.display = 'block'; mapBtn.style.display = 'block'; document.getElementById('extremeNote').style.display = 'block';   // the extreme switch only matters online
+  extremeBtn.style.display = 'block'; document.getElementById('extremeNote').style.display = 'block';   // the extreme switch only matters online
   document.getElementById('rsub').textContent = 'Online as ' + NET.name;
   document.getElementById('renter').textContent = 'ENTER: gun game   -   F: free play (any character)';
 }
+mapBtn.style.display = 'block';                         // (the MAP button is there offline too: it picks where solo / free play happens)
+if (!NET) mapBtn.style.left = 'calc(50% - 19.5 * var(--u))';
 selectCharacter(selected);
 fitTiles();
 document.fonts?.ready.then(() => { fitTiles(); fitHero(); });
@@ -6722,6 +6792,71 @@ function updateThanosArrow() {
   tArrowPt.style.transform = `rotate(${Math.atan2(y - H / 2, x - W / 2)}rad)`;
   tArrowLb.textContent = `THANOS  ${Math.round(bd)}m`;
 }
+/* ---------------- the Factory minimap: shows the floor you are on, turns with you, names every room, and marks the other players ---------------- */
+const mmCv = document.getElementById('minimap'), mmCtx = mmCv.getContext('2d');
+const MM_VIEW = 0.8 * 72, MM_PPC = 8;                           // it shows a square 4/5 as wide as the central room (72 units); the pictures of the floors have 8 pixels to a cell
+let mmImg = null;
+function buildMinimap() {
+  const N = FACT_N, C = FACT_C, SEC = [[120, 60, 60], [120, 96, 50], [100, 112, 50], [56, 112, 60], [50, 108, 112], [56, 80, 128], [100, 66, 130], [124, 56, 100]];
+  const mk = () => { const cv = document.createElement('canvas'); cv.width = cv.height = N * MM_PPC; const g = cv.getContext('2d'); g.fillStyle = '#07080c'; g.fillRect(0, 0, cv.width, cv.height); return [cv, g]; };
+  const cell = (g, x, z, col) => { g.fillStyle = `rgb(${col[0]},${col[1]},${col[2]})`; g.fillRect(x * MM_PPC, z * MM_PPC, MM_PPC, MM_PPC); };
+  const [c1, g1] = mk(), [c2, g2] = mk();
+  const f2 = new Map(); for (const [q, col] of FACT_F2TINT) for (let z = q[1]; z < q[3]; z++) for (let x = q[0]; x < q[2]; x++) f2.set(z * N + x, col);
+  for (let z = 0; z < N; z++) for (let x = 0; x < N; x++) {
+    const c = z * N + x, rm = factoryRoom[c];
+    if (rm === 1) { cell(g1, x, z, [58, 58, 70]); cell(g2, x, z, [20, 22, 32]); }
+    else if (rm) cell(g1, x, z, FACT_ROOMS[rm - 1].floor.map(v => Math.min(255, v * 1.9 + 30)));
+    else if (!factorySolid[c]) { const a = Math.atan2(z + 0.5 - N / 2, x + 0.5 - N / 2), k = SEC[Math.floor((a + Math.PI) / (Math.PI / 4)) % 8]; cell(g1, x, z, k.map(v => v * 1.2)); }
+    if (factoryF2[c] || factoryLedge[c]) cell(g2, x, z, (f2.get(c) || [60, 66, 90]).map(v => Math.min(255, v * 2 + 20)));
+  }
+  for (const p of FACT_PROPS) { g1.fillStyle = `rgb(${Math.min(255, p.col[0] + 50)},${Math.min(255, p.col[1] + 50)},${Math.min(255, p.col[2] + 50)})`; g1.fillRect(p.x * MM_PPC, p.z * MM_PPC, p.w * MM_PPC, p.d * MM_PPC); }
+  for (const st of FACT_STEPVIS) { g1.fillStyle = '#ffd640'; g1.fillRect((st.x / C + N / 2) * MM_PPC, (st.z / C + N / 2) * MM_PPC, st.w / C * MM_PPC, st.d / C * MM_PPC); }
+  for (let c = 0; c < N * N; c++) {                                                       // the vents: cyan = launch up, orange = a hatch you drop through
+    const x = c % N, z = (c / N) | 0;
+    if (factoryHole[c] === 2) { g1.fillStyle = '#46e0ec'; g1.fillRect(x * MM_PPC + 1, z * MM_PPC + 1, MM_PPC - 2, MM_PPC - 2); g2.fillStyle = '#46e0ec'; g2.fillRect(x * MM_PPC + 2, z * MM_PPC + 2, MM_PPC - 4, MM_PPC - 4); }
+    else if (factoryHole[c] === 1) { g2.fillStyle = '#ff9a2a'; g2.fillRect(x * MM_PPC + 1, z * MM_PPC + 1, MM_PPC - 2, MM_PPC - 2); }
+  }
+  const NM = { conveyor: 'CONVEYORS', crates: 'CRATES', tanks: 'TANKS', console: 'CONTROL', furnace: 'FURNACE', cold: 'COLD STORE', generator: 'GENERATOR', assembly: 'ASSEMBLY' };
+  const labels1 = FACT_ROOMS.map(R => ({ name: R.theme === 'hub' ? 'CENTRAL HALL' : (NM[R.theme] || R.theme.toUpperCase()) + ' ' + R.id, x: ((R.rect[0] + R.rect[2]) / 2 - N / 2) * C, z: ((R.rect[1] + R.rect[3]) / 2 - N / 2) * C, acc: R.acc }));
+  const labels2 = FACT_F2ROOMS.map(R => ({ name: R.name, x: ((R.rect[0] + R.rect[2]) / 2 - N / 2) * C, z: ((R.rect[1] + R.rect[3]) / 2 - N / 2) * C, acc: R.acc }));
+  labels2.push(labels1[0]);
+  mmImg = [{ img: c1, labels: labels1 }, { img: c2, labels: labels2 }];
+}
+function drawMinimap() {
+  const on = FACTORY && me && mode !== 'menu';
+  mmCv.classList.toggle('hidden', !on);
+  if (!on) return;
+  if (!mmImg) buildMinimap();
+  const dpr = Math.min(2, window.devicePixelRatio || 1), W = Math.round(mmCv.clientWidth * dpr), H = Math.round(mmCv.clientHeight * dpr);
+  if (!W) return;
+  if (mmCv.width !== W || mmCv.height !== H) { mmCv.width = W; mmCv.height = H; }
+  const g = mmCtx, s = W / MM_VIEW, sy = Math.sin(me.yaw * D2R), cy = Math.cos(me.yaw * D2R), floor = me.y > 8 ? 1 : 0;
+  const toScreen = (x, z) => { const dx = x - me.x, dz = z - me.z; return [W / 2 + (dx * cy - dz * sy) * s, H / 2 - (dx * sy + dz * cy) * s]; };   // you face up the screen; right of you is right
+  g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = '#07080c'; g.fillRect(0, 0, W, H);
+  g.setTransform(s * cy, -s * sy, -s * sy, -s * cy, W / 2, H / 2); g.translate(-me.x, -me.z);
+  const half = FACT_N * FACT_C / 2; g.imageSmoothingEnabled = false;
+  g.drawImage(mmImg[floor].img, -half, -half, half * 2, half * 2);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.font = `bold ${Math.round(W * 0.05)}px sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineJoin = 'round';
+  for (const L of mmImg[floor].labels) {                                                  // room names (always upright)
+    const [x, y] = toScreen(L.x, L.z); if (x < -W * 0.2 || x > W * 1.2 || y < -H * 0.2 || y > H * 1.2) continue;
+    g.lineWidth = W * 0.016; g.strokeStyle = 'rgba(0,0,0,.9)'; g.strokeText(L.name, x, y); g.fillStyle = `rgb(${Math.min(255, L.acc[0] + 40)},${Math.min(255, L.acc[1] + 40)},${Math.min(255, L.acc[2] + 40)})`; g.fillText(L.name, x, y);
+  }
+  for (const r of remotes.values()) {                                                     // the other players: red on your floor, a hollow ring (with an arrow) on the other one
+    if (r.ghost) continue;
+    const [x, y] = toScreen(r.x, r.z); if (x < 0 || x > W || y < 0 || y > H) continue;
+    const same = (r.y > 8 ? 1 : 0) === floor, rad = W * 0.026;
+    g.beginPath(); g.arc(x, y, rad, 0, 7); g.lineWidth = W * 0.012;
+    if (same) { g.fillStyle = '#ff3b3b'; g.fill(); g.strokeStyle = '#fff'; g.stroke(); } else { g.strokeStyle = 'rgba(255,120,120,.85)'; g.stroke(); g.fillStyle = 'rgba(255,160,160,.9)'; g.fillText(floor ? '\u25BC' : '\u25B2', x, y + 1); }
+    if (r.name) { const nm = String(r.name).slice(0, 10); g.font = `bold ${Math.round(W * 0.04)}px sans-serif`; g.lineWidth = W * 0.012; g.strokeStyle = '#000'; g.strokeText(nm, x, y - rad * 2); g.fillStyle = same ? '#fff' : '#ffb0b0'; g.fillText(nm, x, y - rad * 2); g.font = `bold ${Math.round(W * 0.05)}px sans-serif`; }
+  }
+  g.save(); g.translate(W / 2, H / 2);                                                    // you: a yellow arrow
+  g.beginPath(); g.moveTo(0, -W * 0.04); g.lineTo(W * 0.028, W * 0.03); g.lineTo(0, W * 0.015); g.lineTo(-W * 0.028, W * 0.03); g.closePath();
+  g.fillStyle = '#ffd640'; g.fill(); g.lineWidth = W * 0.01; g.strokeStyle = '#000'; g.stroke(); g.restore();
+  const nr = W * 0.44; g.fillStyle = '#ff6a5a'; g.font = `bold ${Math.round(W * 0.06)}px sans-serif`;   // "N" on the edge, towards north (+z)
+  g.fillText('N', W / 2 - sy * nr, H / 2 - cy * nr);
+  g.fillStyle = 'rgba(255,255,255,.9)'; g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText(floor ? 'FLOOR 2' : 'FLOOR 1', W * 0.03, H * 0.025);
+}
 function frame() {
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, clock.getDelta());
@@ -6735,6 +6870,7 @@ function frame() {
   renderer.render(scene, camera);
   updateThanosArrow();
   updateDamageNumbers(dt);
+  drawMinimap();
 }
 frame();
 </script>
